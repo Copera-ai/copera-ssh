@@ -1,0 +1,8 @@
+{
+  "name": "Termio",
+  "slug": "termio",
+  "bundleId": "dev.christiancuri.Termio",
+  "urlScheme": "termio",
+  "repo": "christiancuri/termio",
+  "supportUrl": "https://github.com/christiancuri/termio"
+}

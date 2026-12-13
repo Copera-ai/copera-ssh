@@ -1,0 +1,36 @@
+{
+  "name": "termio",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Open-source SSH client with end-to-end encrypted, synced vaults.",
+  "license": "AGPL-3.0-only",
+  "packageManager": "pnpm@10.34.9",
+  "engines": {
+    "node": ">=26.0.0"
+  },
+  "scripts": {
+    "prepare": "husky",
+    "dev": "TURBO_TELEMETRY_DISABLED=1 turbo run dev --env-mode=loose",
+    "dev:api": "TURBO_TELEMETRY_DISABLED=1 turbo run dev -F @termio/api --env-mode=loose",
+    "dev:web": "TURBO_TELEMETRY_DISABLED=1 turbo run dev -F @termio/web",
+    "build": "TURBO_TELEMETRY_DISABLED=1 turbo run build",
+    "lint": "biome check .",
+    "lint:fix": "biome check --write .",
+    "type-check": "TURBO_TELEMETRY_DISABLED=1 turbo run type-check",
+    "test": "TURBO_TELEMETRY_DISABLED=1 turbo run test"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "catalog:tooling",
+    "@commitlint/cli": "catalog:tooling",
+    "@commitlint/config-conventional": "catalog:tooling",
+    "husky": "catalog:tooling",
+    "lint-staged": "catalog:tooling",
+    "turbo": "catalog:tooling",
+    "typescript": "catalog:devDeps"
+  },
+  "lint-staged": {
+    "*": [
+      "biome check --no-errors-on-unmatched --files-ignore-unknown=true"
+    ]
+  }
+}

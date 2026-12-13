@@ -1,0 +1,29 @@
+# Build context is the repo root; keep it to what the images need.
+# brand/ stays in: the web build reads brand/brand.json.
+.git
+.github
+.husky
+.turbo
+.vscode
+.idea
+.claude
+.reference
+.DS_Store
+node_modules
+**/node_modules
+**/dist
+**/build
+**/coverage
+**/.turbo
+.env
+.env.*
+**/.env
+**/.env.*
+!**/.env.example
+.team-id
+**/.team-id
+apps/macos
+deploy
+docs
+tools
+*.log

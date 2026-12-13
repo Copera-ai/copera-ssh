@@ -1,0 +1,32 @@
+# Local-only UI reference captured from recordings (contains personal data). Never commit.
+.reference/
+
+# Working plan (local, per macos-native-app conventions)
+docs/plan.md
+
+# Secrets and local identity
+.env
+.env.*
+!.env.example
+*.env
+!*.env.example
+.team-id
+
+# JS
+node_modules/
+dist/
+.turbo/
+coverage/
+
+# macOS / Xcode
+.DS_Store
+build/
+DerivedData/
+*.xcodeproj
+xcuserdata/
+.swiftpm/
+.build/
+
+# Sparkle public key (filled by the owner; see docs/design.md › Updates) and notary profile name
+apps/macos/.sparkle-public-key
+apps/macos/.notary-profile
