@@ -1,0 +1,90 @@
+{
+  "spec": "termio/v1",
+  "file": "pairing",
+  "description": "Pairing commitment and SAS of E2E.md §5.3",
+  "cases": [
+    {
+      "name": "commitment",
+      "op": "commitment",
+      "input": {
+        "devicePublicKey": "045b36890dacbd7c9a96bb74a1ee28b3d2d75b72e09a20ef25cf8e6fd8a9f0350d0e14bed8d4682a34d83538bdff5b96e89a6666ec0db5745d02fa1210072df75a",
+        "nonce": "a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf"
+      },
+      "output": {
+        "commitment": "83af7398b6a4f1c34a6ffb4eba4bbbcaafaeea38bc7bb70f2755d2d6475c0748"
+      }
+    },
+    {
+      "name": "commitment verifies",
+      "op": "verifyCommitment",
+      "input": {
+        "devicePublicKey": "045b36890dacbd7c9a96bb74a1ee28b3d2d75b72e09a20ef25cf8e6fd8a9f0350d0e14bed8d4682a34d83538bdff5b96e89a6666ec0db5745d02fa1210072df75a",
+        "nonce": "a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf",
+        "commitment": "83af7398b6a4f1c34a6ffb4eba4bbbcaafaeea38bc7bb70f2755d2d6475c0748"
+      },
+      "output": {}
+    },
+    {
+      "name": "revealed nonce does not match the commitment",
+      "op": "verifyCommitment",
+      "input": {
+        "devicePublicKey": "045b36890dacbd7c9a96bb74a1ee28b3d2d75b72e09a20ef25cf8e6fd8a9f0350d0e14bed8d4682a34d83538bdff5b96e89a6666ec0db5745d02fa1210072df75a",
+        "nonce": "5fa1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf",
+        "commitment": "83af7398b6a4f1c34a6ffb4eba4bbbcaafaeea38bc7bb70f2755d2d6475c0748"
+      },
+      "error": "commitment"
+    },
+    {
+      "name": "device key swapped after commitment",
+      "op": "verifyCommitment",
+      "input": {
+        "devicePublicKey": "0451a7580833898ea1b183cbd7350a4099078c6ef1c1e18e970cd7683035f25e7d0110522712b0b5a7cff081685486984a94e6831edac46e7360fa9d834a7a81a1",
+        "nonce": "a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf",
+        "commitment": "83af7398b6a4f1c34a6ffb4eba4bbbcaafaeea38bc7bb70f2755d2d6475c0748"
+      },
+      "error": "commitment"
+    },
+    {
+      "name": "SAS, approver E1",
+      "op": "sas",
+      "input": {
+        "requestId": "65a000000000000000000041",
+        "devicePublicKey": "045b36890dacbd7c9a96bb74a1ee28b3d2d75b72e09a20ef25cf8e6fd8a9f0350d0e14bed8d4682a34d83538bdff5b96e89a6666ec0db5745d02fa1210072df75a",
+        "approverPublicKey": "049a65173d48a0a0c706eeec2a75ae1f56793be988b2d407e9a7d3aba7574a9ea5101daceaadf42b661543a353e4f505ec41281df8535fecc5912ea39ed6b50568",
+        "nonce": "a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf"
+      },
+      "output": {
+        "digest": "16154fad33c496a048c5af2c150f821ca8de63a948d3b68c3a9905efa2897a6c",
+        "sas": "495 405"
+      }
+    },
+    {
+      "name": "SAS, approver E2",
+      "op": "sas",
+      "input": {
+        "requestId": "65a000000000000000000041",
+        "devicePublicKey": "045b36890dacbd7c9a96bb74a1ee28b3d2d75b72e09a20ef25cf8e6fd8a9f0350d0e14bed8d4682a34d83538bdff5b96e89a6666ec0db5745d02fa1210072df75a",
+        "approverPublicKey": "044dd4f4d64c803bbacbeb82db4ae9323e4516895321fda186290ceb299b61f1c8a1f9721f3d6ecec8b0feecb288423fe0c8588e6d2982aced23fda55a75759f90",
+        "nonce": "a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf"
+      },
+      "output": {
+        "digest": "5b0f3e53699091a6bc1add642bd1bdc73f63385d5948e9b5b4dee83ed86dc3b3",
+        "sas": "725 651"
+      }
+    },
+    {
+      "name": "SAS needing zero padding",
+      "op": "sas",
+      "input": {
+        "requestId": "65a000000000000000000041",
+        "devicePublicKey": "045b36890dacbd7c9a96bb74a1ee28b3d2d75b72e09a20ef25cf8e6fd8a9f0350d0e14bed8d4682a34d83538bdff5b96e89a6666ec0db5745d02fa1210072df75a",
+        "approverPublicKey": "049a65173d48a0a0c706eeec2a75ae1f56793be988b2d407e9a7d3aba7574a9ea5101daceaadf42b661543a353e4f505ec41281df8535fecc5912ea39ed6b50568",
+        "nonce": "a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbec0"
+      },
+      "output": {
+        "digest": "f63a47432c12d4b5fa6a97aa619872254d1f2f2c1c6927273f576eec1c0210a9",
+        "sas": "014 467"
+      }
+    }
+  ]
+}

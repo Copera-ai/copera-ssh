@@ -1,0 +1,74 @@
+{
+  "spec": "termio/v1",
+  "file": "identity",
+  "description": "identityPrivateWrap and the fresh-MK verification of E2E.md §4.3/§4.5",
+  "cases": [
+    {
+      "name": "identityPrivateWrap",
+      "op": "wrap",
+      "input": {
+        "mk": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+        "userId": "65a000000000000000000001",
+        "identityPrivate": "1111111111111111111111111111111111111111111111111111111111111111",
+        "nonce": "000000000000000000000001"
+      },
+      "output": {
+        "wrapKey": "2f8bd4c9e6a6aee350e3b55dfcfcf407b2f56ca62b4ca550a3df4122aff40993",
+        "identityPublicKey": "040217e617f0b6443928278f96999e69a23a4f2c152bdf6d6cdf66e5b80282d4ed194a7debcb97712d2dda3ca85aa8765a56f45fc758599652f2897c65306e5794",
+        "ownerProof": "88be79b4db13d921db5951967e234580f1f0c9dd1509cbb4586850e73030c3a0",
+        "ownerProofHash": "b771d517e1946613f51181925b94be5f691a392d0a3a9e4c46df9199057304da",
+        "identityPrivateWrap": "01000000000000000000000001c8875f8efcc9bba52aea0d90c0bdd318bbc09fc12cdd0be866d8c4b7e4706c5c6f9f6f03ad8cfa35e93fb82803252319"
+      }
+    },
+    {
+      "name": "verify MK and open identity key",
+      "op": "verify",
+      "input": {
+        "mk": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+        "userId": "65a000000000000000000001",
+        "identityPublicKey": "040217e617f0b6443928278f96999e69a23a4f2c152bdf6d6cdf66e5b80282d4ed194a7debcb97712d2dda3ca85aa8765a56f45fc758599652f2897c65306e5794",
+        "identityPrivateWrap": "01000000000000000000000001c8875f8efcc9bba52aea0d90c0bdd318bbc09fc12cdd0be866d8c4b7e4706c5c6f9f6f03ad8cfa35e93fb82803252319",
+        "ownerProofHash": "b771d517e1946613f51181925b94be5f691a392d0a3a9e4c46df9199057304da"
+      },
+      "output": {
+        "identityPrivate": "1111111111111111111111111111111111111111111111111111111111111111"
+      }
+    },
+    {
+      "name": "wrap opened under another userId context",
+      "op": "verify",
+      "input": {
+        "mk": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+        "userId": "65a000000000000000000002",
+        "identityPublicKey": "040217e617f0b6443928278f96999e69a23a4f2c152bdf6d6cdf66e5b80282d4ed194a7debcb97712d2dda3ca85aa8765a56f45fc758599652f2897c65306e5794",
+        "identityPrivateWrap": "01000000000000000000000001c8875f8efcc9bba52aea0d90c0bdd318bbc09fc12cdd0be866d8c4b7e4706c5c6f9f6f03ad8cfa35e93fb82803252319",
+        "ownerProofHash": "b771d517e1946613f51181925b94be5f691a392d0a3a9e4c46df9199057304da"
+      },
+      "error": "authentication"
+    },
+    {
+      "name": "bundle public key differs from the derived one",
+      "op": "verify",
+      "input": {
+        "mk": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+        "userId": "65a000000000000000000001",
+        "identityPublicKey": "04d65a93977caa3d1b081852ff57a79e465f1660577304baead505dd3a48589cf350185e895372df6221ea3a137557e473fddb6755f05bd507c3c533fce9c91285",
+        "identityPrivateWrap": "01000000000000000000000001c8875f8efcc9bba52aea0d90c0bdd318bbc09fc12cdd0be866d8c4b7e4706c5c6f9f6f03ad8cfa35e93fb82803252319",
+        "ownerProofHash": "b771d517e1946613f51181925b94be5f691a392d0a3a9e4c46df9199057304da"
+      },
+      "error": "authentication"
+    },
+    {
+      "name": "ownerProofHash does not match MK",
+      "op": "verify",
+      "input": {
+        "mk": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+        "userId": "65a000000000000000000001",
+        "identityPublicKey": "040217e617f0b6443928278f96999e69a23a4f2c152bdf6d6cdf66e5b80282d4ed194a7debcb97712d2dda3ca85aa8765a56f45fc758599652f2897c65306e5794",
+        "identityPrivateWrap": "01000000000000000000000001c8875f8efcc9bba52aea0d90c0bdd318bbc09fc12cdd0be866d8c4b7e4706c5c6f9f6f03ad8cfa35e93fb82803252319",
+        "ownerProofHash": "0000000000000000000000000000000000000000000000000000000000000000"
+      },
+      "error": "authentication"
+    }
+  ]
+}

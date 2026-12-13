@@ -1,0 +1,165 @@
+{
+  "spec": "termio/v1",
+  "file": "recovery",
+  "description": "Recovery key encoding, decoding, typos and recoveryWrap (E2E.md §4.2)",
+  "cases": [
+    {
+      "name": "encode fixed rk",
+      "op": "encode",
+      "input": {
+        "rk": "606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d"
+      },
+      "output": {
+        "recoveryKey": "C1GP-4RV4-CNK6-ET39-D9NP-RVBE-DXR7-2WKK-EHTQ-CXVR-F5X7-PZ3X-5BP2",
+        "recoveryKEK": "a46f3d26b75d6414c68faf60360d76381740bcbe2e6ddf558ddaa80e983ef439"
+      }
+    },
+    {
+      "name": "encode substitution rk",
+      "op": "encode",
+      "input": {
+        "rk": "080808080808080808080808080808080808080808080808080808080808"
+      },
+      "output": {
+        "recoveryKey": "1040-G208-1040-G208-1040-G208-1040-G208-1040-G208-1040-G208-12GG",
+        "recoveryKEK": "308dbec530d3dfdee5d5dc1f0930d07cd3abc10e2975ef28468b397147ea5597"
+      }
+    },
+    {
+      "name": "decode canonical",
+      "op": "decode",
+      "input": {
+        "text": "C1GP-4RV4-CNK6-ET39-D9NP-RVBE-DXR7-2WKK-EHTQ-CXVR-F5X7-PZ3X-5BP2"
+      },
+      "output": {
+        "rk": "606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d"
+      }
+    },
+    {
+      "name": "decode lowercase",
+      "op": "decode",
+      "input": {
+        "text": "c1gp-4rv4-cnk6-et39-d9np-rvbe-dxr7-2wkk-ehtq-cxvr-f5x7-pz3x-5bp2"
+      },
+      "output": {
+        "rk": "606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d"
+      }
+    },
+    {
+      "name": "decode without dashes",
+      "op": "decode",
+      "input": {
+        "text": "C1GP4RV4CNK6ET39D9NPRVBEDXR72WKKEHTQCXVRF5X7PZ3X5BP2"
+      },
+      "output": {
+        "rk": "606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d"
+      }
+    },
+    {
+      "name": "decode with spaces, tabs and newlines",
+      "op": "decode",
+      "input": {
+        "text": "  C1GP \t4RV4 \tCNK6 \tET39 \tD9NP \tRVBE \tDXR7 \t2WKK \tEHTQ \tCXVR \tF5X7 \tPZ3X \t5BP2\r\n"
+      },
+      "output": {
+        "rk": "606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d"
+      }
+    },
+    {
+      "name": "decode O/I/L substitutions",
+      "op": "decode",
+      "input": {
+        "text": "lo4o-g2o8-lo4o-g2o8-lo4o-g2o8-lo4o-g2o8-lo4o-g2o8-lo4o-g2o8-l2gg"
+      },
+      "output": {
+        "rk": "080808080808080808080808080808080808080808080808080808080808"
+      }
+    },
+    {
+      "name": "one changed char",
+      "op": "decode",
+      "input": {
+        "text": "C1HP-4RV4-CNK6-ET39-D9NP-RVBE-DXR7-2WKK-EHTQ-CXVR-F5X7-PZ3X-5BP2"
+      },
+      "error": "checksum"
+    },
+    {
+      "name": "51 chars",
+      "op": "decode",
+      "input": {
+        "text": "C1GP4RV4CNK6ET39D9NPRVBEDXR72WKKEHTQCXVRF5X7PZ3X5BP"
+      },
+      "error": "invalid-input"
+    },
+    {
+      "name": "53 chars",
+      "op": "decode",
+      "input": {
+        "text": "C1GP4RV4CNK6ET39D9NPRVBEDXR72WKKEHTQCXVRF5X7PZ3X5BP20"
+      },
+      "error": "invalid-input"
+    },
+    {
+      "name": "contains U",
+      "op": "decode",
+      "input": {
+        "text": "U1GP4RV4CNK6ET39D9NPRVBEDXR72WKKEHTQCXVRF5X7PZ3X5BP2"
+      },
+      "error": "invalid-input"
+    },
+    {
+      "name": "non-ASCII char",
+      "op": "decode",
+      "input": {
+        "text": "É1GP4RV4CNK6ET39D9NPRVBEDXR72WKKEHTQCXVRF5X7PZ3X5BP2"
+      },
+      "error": "invalid-input"
+    },
+    {
+      "name": "recoveryWrap",
+      "op": "wrap",
+      "input": {
+        "rk": "606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d",
+        "userId": "65a000000000000000000001",
+        "mk": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+        "nonce": "000000000000000000000001"
+      },
+      "output": {
+        "recoveryKEK": "a46f3d26b75d6414c68faf60360d76381740bcbe2e6ddf558ddaa80e983ef439",
+        "recoveryWrap": "010000000000000000000000015aa33eca11ad0cccc80a9d2097fe000cc8d678620c725d87db4e0ded968d2d68596e40c4cde67a267395c51f7e7d1776"
+      }
+    },
+    {
+      "name": "open recoveryWrap",
+      "op": "unwrap",
+      "input": {
+        "rk": "606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d",
+        "userId": "65a000000000000000000001",
+        "recoveryWrap": "010000000000000000000000015aa33eca11ad0cccc80a9d2097fe000cc8d678620c725d87db4e0ded968d2d68596e40c4cde67a267395c51f7e7d1776"
+      },
+      "output": {
+        "mk": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+      }
+    },
+    {
+      "name": "wrong recovery key",
+      "op": "unwrap",
+      "input": {
+        "rk": "080808080808080808080808080808080808080808080808080808080808",
+        "userId": "65a000000000000000000001",
+        "recoveryWrap": "010000000000000000000000015aa33eca11ad0cccc80a9d2097fe000cc8d678620c725d87db4e0ded968d2d68596e40c4cde67a267395c51f7e7d1776"
+      },
+      "error": "authentication"
+    },
+    {
+      "name": "other userId",
+      "op": "unwrap",
+      "input": {
+        "rk": "606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d",
+        "userId": "65a000000000000000000002",
+        "recoveryWrap": "010000000000000000000000015aa33eca11ad0cccc80a9d2097fe000cc8d678620c725d87db4e0ded968d2d68596e40c4cde67a267395c51f7e7d1776"
+      },
+      "error": "authentication"
+    }
+  ]
+}

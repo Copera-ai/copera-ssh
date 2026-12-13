@@ -1,0 +1,120 @@
+{
+  "spec": "termio/v1",
+  "file": "invitation",
+  "description": "Invitation commitment and security code of E2E.md §7.1",
+  "cases": [
+    {
+      "name": "commitment",
+      "op": "commitment",
+      "input": {
+        "inviteId": "65a000000000000000000031",
+        "vaultId": "65a000000000000000000021",
+        "inviteePublicKey": "04d65a93977caa3d1b081852ff57a79e465f1660577304baead505dd3a48589cf350185e895372df6221ea3a137557e473fddb6755f05bd507c3c533fce9c91285",
+        "inviteeNonce": "e0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fafbfcfdfeff"
+      },
+      "output": {
+        "commitment": "8490b4e998bfbe230cbece13a95058d5008866429652d77eaedd1166f7f79b07"
+      }
+    },
+    {
+      "name": "commitment verifies",
+      "op": "verifyCommitment",
+      "input": {
+        "inviteId": "65a000000000000000000031",
+        "vaultId": "65a000000000000000000021",
+        "inviteePublicKey": "04d65a93977caa3d1b081852ff57a79e465f1660577304baead505dd3a48589cf350185e895372df6221ea3a137557e473fddb6755f05bd507c3c533fce9c91285",
+        "inviteeNonce": "e0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fafbfcfdfeff",
+        "commitment": "8490b4e998bfbe230cbece13a95058d5008866429652d77eaedd1166f7f79b07"
+      },
+      "output": {}
+    },
+    {
+      "name": "revealed nI does not match",
+      "op": "verifyCommitment",
+      "input": {
+        "inviteId": "65a000000000000000000031",
+        "vaultId": "65a000000000000000000021",
+        "inviteePublicKey": "04d65a93977caa3d1b081852ff57a79e465f1660577304baead505dd3a48589cf350185e895372df6221ea3a137557e473fddb6755f05bd507c3c533fce9c91285",
+        "inviteeNonce": "c0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedf",
+        "commitment": "8490b4e998bfbe230cbece13a95058d5008866429652d77eaedd1166f7f79b07"
+      },
+      "error": "commitment"
+    },
+    {
+      "name": "invitee key substituted",
+      "op": "verifyCommitment",
+      "input": {
+        "inviteId": "65a000000000000000000031",
+        "vaultId": "65a000000000000000000021",
+        "inviteePublicKey": "0451a7580833898ea1b183cbd7350a4099078c6ef1c1e18e970cd7683035f25e7d0110522712b0b5a7cff081685486984a94e6831edac46e7360fa9d834a7a81a1",
+        "inviteeNonce": "e0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fafbfcfdfeff",
+        "commitment": "8490b4e998bfbe230cbece13a95058d5008866429652d77eaedd1166f7f79b07"
+      },
+      "error": "commitment"
+    },
+    {
+      "name": "code",
+      "op": "code",
+      "input": {
+        "inviteId": "65a000000000000000000031",
+        "vaultId": "65a000000000000000000021",
+        "ownerPublicKey": "040217e617f0b6443928278f96999e69a23a4f2c152bdf6d6cdf66e5b80282d4ed194a7debcb97712d2dda3ca85aa8765a56f45fc758599652f2897c65306e5794",
+        "inviteePublicKey": "04d65a93977caa3d1b081852ff57a79e465f1660577304baead505dd3a48589cf350185e895372df6221ea3a137557e473fddb6755f05bd507c3c533fce9c91285",
+        "ownerNonce": "c0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedf",
+        "inviteeNonce": "e0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fafbfcfdfeff"
+      },
+      "output": {
+        "digest": "be0ed4e02b2f053e293352c95dfd212942b93991846a8d9a23b09277a19c3148",
+        "code": "643 040"
+      }
+    },
+    {
+      "name": "code with another invitee key",
+      "op": "code",
+      "input": {
+        "inviteId": "65a000000000000000000031",
+        "vaultId": "65a000000000000000000021",
+        "ownerPublicKey": "040217e617f0b6443928278f96999e69a23a4f2c152bdf6d6cdf66e5b80282d4ed194a7debcb97712d2dda3ca85aa8765a56f45fc758599652f2897c65306e5794",
+        "inviteePublicKey": "045b36890dacbd7c9a96bb74a1ee28b3d2d75b72e09a20ef25cf8e6fd8a9f0350d0e14bed8d4682a34d83538bdff5b96e89a6666ec0db5745d02fa1210072df75a",
+        "ownerNonce": "c0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedf",
+        "inviteeNonce": "e0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fafbfcfdfeff"
+      },
+      "output": {
+        "digest": "4e4cbefa6a80bf191a612895abe5ba35b286d3f29c7c8b460a56d519f2b8758f",
+        "code": "652 474"
+      }
+    },
+    {
+      "name": "code needing zero padding",
+      "op": "code",
+      "input": {
+        "inviteId": "65a000000000000000000031",
+        "vaultId": "65a000000000000000000021",
+        "ownerPublicKey": "040217e617f0b6443928278f96999e69a23a4f2c152bdf6d6cdf66e5b80282d4ed194a7debcb97712d2dda3ca85aa8765a56f45fc758599652f2897c65306e5794",
+        "inviteePublicKey": "04d65a93977caa3d1b081852ff57a79e465f1660577304baead505dd3a48589cf350185e895372df6221ea3a137557e473fddb6755f05bd507c3c533fce9c91285",
+        "ownerNonce": "c0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedf",
+        "inviteeNonce": "e0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fafbfcfdfe01"
+      },
+      "output": {
+        "digest": "35d2c4ad18f4ea2c61b02cd8c88f17d1eb8392974783272638599a50dd6fc44b",
+        "code": "005 357"
+      }
+    },
+    {
+      "name": "nO and nI swapped (differs from \"code\")",
+      "op": "code",
+      "input": {
+        "inviteId": "65a000000000000000000031",
+        "vaultId": "65a000000000000000000021",
+        "ownerPublicKey": "040217e617f0b6443928278f96999e69a23a4f2c152bdf6d6cdf66e5b80282d4ed194a7debcb97712d2dda3ca85aa8765a56f45fc758599652f2897c65306e5794",
+        "inviteePublicKey": "04d65a93977caa3d1b081852ff57a79e465f1660577304baead505dd3a48589cf350185e895372df6221ea3a137557e473fddb6755f05bd507c3c533fce9c91285",
+        "ownerNonce": "e0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fafbfcfdfeff",
+        "inviteeNonce": "c0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedf"
+      },
+      "output": {
+        "digest": "4a4dd0272ee5d978170140f1582141c6239fa3297c558e69419eb12901e1469a",
+        "code": "613 543"
+      }
+    }
+  ]
+}

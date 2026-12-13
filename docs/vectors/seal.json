@@ -1,0 +1,168 @@
+{
+  "spec": "termio/v1",
+  "file": "seal",
+  "description": "seal/open for every label of E2E.md §3.2, with negatives",
+  "cases": [
+    {
+      "name": "seal mk-recovery",
+      "op": "seal",
+      "input": {
+        "key": "a46f3d26b75d6414c68faf60360d76381740bcbe2e6ddf558ddaa80e983ef439",
+        "label": "mk-recovery",
+        "context": "65a000000000000000000001",
+        "nonce": "000000000000000000000001",
+        "plaintext": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+      },
+      "output": {
+        "blob": "010000000000000000000000015aa33eca11ad0cccc80a9d2097fe000cc8d678620c725d87db4e0ded968d2d68596e40c4cde67a267395c51f7e7d1776"
+      }
+    },
+    {
+      "name": "seal device-grant",
+      "op": "seal",
+      "input": {
+        "key": "24347a27ac2823f735c2967d95f7b21be20a40f615c5670a9c2896f3f27279a0",
+        "label": "device-grant",
+        "context": "65a000000000000000000012",
+        "nonce": "000000000000000000000002",
+        "plaintext": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+      },
+      "output": {
+        "blob": "010000000000000000000000025e38c87c537b1293ff50a60b22888d67bb7b51c8a624d18832a4a669c6453066e6363de9a6ee8052cf216d82385f59e9"
+      }
+    },
+    {
+      "name": "seal identity-private",
+      "op": "seal",
+      "input": {
+        "key": "2f8bd4c9e6a6aee350e3b55dfcfcf407b2f56ca62b4ca550a3df4122aff40993",
+        "label": "identity-private",
+        "context": "65a000000000000000000001",
+        "nonce": "000000000000000000000003",
+        "plaintext": "1111111111111111111111111111111111111111111111111111111111111111"
+      },
+      "output": {
+        "blob": "0100000000000000000000000376b058d22747a2615d9f9cdbdb7945b90e98c6a9965bc97e75abcf31069640a837a8a8b66444b4f1e65cbeee85189707"
+      }
+    },
+    {
+      "name": "seal vault-grant",
+      "op": "seal",
+      "input": {
+        "key": "cd6ad4c11f88cb3df7c9f607f6b515a8345d841d1912a71175850f20ca2f204b",
+        "label": "vault-grant",
+        "context": "65a00000000000000000002165a00000000000000000000100000001",
+        "nonce": "000000000000000000000004",
+        "plaintext": "202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f"
+      },
+      "output": {
+        "blob": "010000000000000000000000047dfb3407e0003554fe33689999ba040bc5a91082c912df2bd4a0a8eca776614ef9829b4b2aa29df76fed8c8cac806d8f"
+      }
+    },
+    {
+      "name": "seal pin",
+      "op": "seal",
+      "input": {
+        "key": "2f8bd4c9e6a6aee350e3b55dfcfcf407b2f56ca62b4ca550a3df4122aff40993",
+        "label": "pin",
+        "context": "65a00000000000000000002165a000000000000000000002",
+        "nonce": "000000000000000000000005",
+        "plaintext": "04d65a93977caa3d1b081852ff57a79e465f1660577304baead505dd3a48589cf350185e895372df6221ea3a137557e473fddb6755f05bd507c3c533fce9c91285"
+      },
+      "output": {
+        "blob": "010000000000000000000000057d91732fe9c05dbabc8f4798d3c76f59b1f0a5828ea09d23d2efec31a344340d9f28dafe9fcb5e2d0a7e09674e4a54b1bc6eab5160d59d8d3fa99f424b264feda2f48acbbd7ca8bea5e074736b5d9a970b"
+      }
+    },
+    {
+      "name": "seal item",
+      "op": "seal",
+      "input": {
+        "key": "5de27d513846eaf20acc0a72dc9d36ee294e894afc3abf94717cf4bd513970fd",
+        "label": "item",
+        "context": "65a000000000000000000021000102030405060708090a0b0c0d0e0f",
+        "nonce": "000000000000000000000006",
+        "plaintext": "000000277b226b696e64223a22686f7374222c2261646472657373223a226578616d706c652e636f6d227d000000000000000000000000000000000000000000"
+      },
+      "output": {
+        "blob": "0100000000000000000000000683b2267174a7feaa3b1d3be36e96d930fc2c894f9fd18d73bf86184ca3d5891042eb7841b155c94f46609c030f978c56c525ad2dc1657b7e4d7b1e0bfed63575f57c7e66e60b8a34484ec2d931c677fb"
+      }
+    },
+    {
+      "name": "format byte 0x02",
+      "op": "open",
+      "input": {
+        "key": "2f8bd4c9e6a6aee350e3b55dfcfcf407b2f56ca62b4ca550a3df4122aff40993",
+        "label": "identity-private",
+        "context": "65a000000000000000000001",
+        "blob": "0200000000000000000000000376b058d22747a2615d9f9cdbdb7945b90e98c6a9965bc97e75abcf31069640a837a8a8b66444b4f1e65cbeee85189707"
+      },
+      "error": "unsupported-format"
+    },
+    {
+      "name": "flipped tag bit",
+      "op": "open",
+      "input": {
+        "key": "2f8bd4c9e6a6aee350e3b55dfcfcf407b2f56ca62b4ca550a3df4122aff40993",
+        "label": "identity-private",
+        "context": "65a000000000000000000001",
+        "blob": "0100000000000000000000000376b058d22747a2615d9f9cdbdb7945b90e98c6a9965bc97e75abcf31069640a837a8a8b66444b4f1e65cbeee85189706"
+      },
+      "error": "authentication"
+    },
+    {
+      "name": "flipped ciphertext bit",
+      "op": "open",
+      "input": {
+        "key": "2f8bd4c9e6a6aee350e3b55dfcfcf407b2f56ca62b4ca550a3df4122aff40993",
+        "label": "identity-private",
+        "context": "65a000000000000000000001",
+        "blob": "01000000000000000000000003f6b058d22747a2615d9f9cdbdb7945b90e98c6a9965bc97e75abcf31069640a837a8a8b66444b4f1e65cbeee85189707"
+      },
+      "error": "authentication"
+    },
+    {
+      "name": "wrong label (pin)",
+      "op": "open",
+      "input": {
+        "key": "2f8bd4c9e6a6aee350e3b55dfcfcf407b2f56ca62b4ca550a3df4122aff40993",
+        "label": "pin",
+        "context": "65a000000000000000000001",
+        "blob": "0100000000000000000000000376b058d22747a2615d9f9cdbdb7945b90e98c6a9965bc97e75abcf31069640a837a8a8b66444b4f1e65cbeee85189707"
+      },
+      "error": "authentication"
+    },
+    {
+      "name": "wrong context (invitee userId)",
+      "op": "open",
+      "input": {
+        "key": "2f8bd4c9e6a6aee350e3b55dfcfcf407b2f56ca62b4ca550a3df4122aff40993",
+        "label": "identity-private",
+        "context": "65a000000000000000000002",
+        "blob": "0100000000000000000000000376b058d22747a2615d9f9cdbdb7945b90e98c6a9965bc97e75abcf31069640a837a8a8b66444b4f1e65cbeee85189707"
+      },
+      "error": "authentication"
+    },
+    {
+      "name": "wrong key (MK instead of wrapKey)",
+      "op": "open",
+      "input": {
+        "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+        "label": "identity-private",
+        "context": "65a000000000000000000001",
+        "blob": "0100000000000000000000000376b058d22747a2615d9f9cdbdb7945b90e98c6a9965bc97e75abcf31069640a837a8a8b66444b4f1e65cbeee85189707"
+      },
+      "error": "authentication"
+    },
+    {
+      "name": "blob of 28 bytes",
+      "op": "open",
+      "input": {
+        "key": "2f8bd4c9e6a6aee350e3b55dfcfcf407b2f56ca62b4ca550a3df4122aff40993",
+        "label": "identity-private",
+        "context": "65a000000000000000000001",
+        "blob": "0100000000000000000000000376b058d22747a2615d9f9cdbdb7945"
+      },
+      "error": "invalid-input"
+    }
+  ]
+}

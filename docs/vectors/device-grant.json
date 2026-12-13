@@ -1,0 +1,115 @@
+{
+  "spec": "termio/v1",
+  "file": "device-grant",
+  "description": "Device grant of E2E.md §5.2 (salt = E_pub ‖ devicePub)",
+  "cases": [
+    {
+      "name": "grant MK to device D",
+      "op": "grant",
+      "input": {
+        "mk": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+        "deviceId": "65a000000000000000000012",
+        "devicePrivate": "4444444444444444444444444444444444444444444444444444444444444444",
+        "ephemeralPrivate": "5151515151515151515151515151515151515151515151515151515151515151",
+        "nonce": "000000000000000000000001"
+      },
+      "output": {
+        "devicePublicKey": "045b36890dacbd7c9a96bb74a1ee28b3d2d75b72e09a20ef25cf8e6fd8a9f0350d0e14bed8d4682a34d83538bdff5b96e89a6666ec0db5745d02fa1210072df75a",
+        "approverPublicKey": "049a65173d48a0a0c706eeec2a75ae1f56793be988b2d407e9a7d3aba7574a9ea5101daceaadf42b661543a353e4f505ec41281df8535fecc5912ea39ed6b50568",
+        "sharedSecret": "dad4e317cf358bb3e9fd850a33b8f2b90a54a5871d0c3097794f097eca001f9f",
+        "grantKey": "24347a27ac2823f735c2967d95f7b21be20a40f615c5670a9c2896f3f27279a0",
+        "wrap": "010000000000000000000000016220643e0ae5ef4da8289716031df042fb2fd397baa7c4339c34f908a3694f963412cfc7c33cba1d2d583e1c35ed769b"
+      }
+    },
+    {
+      "name": "open with device D",
+      "op": "open",
+      "input": {
+        "devicePrivate": "4444444444444444444444444444444444444444444444444444444444444444",
+        "deviceId": "65a000000000000000000012",
+        "approverPublicKey": "049a65173d48a0a0c706eeec2a75ae1f56793be988b2d407e9a7d3aba7574a9ea5101daceaadf42b661543a353e4f505ec41281df8535fecc5912ea39ed6b50568",
+        "wrap": "010000000000000000000000016220643e0ae5ef4da8289716031df042fb2fd397baa7c4339c34f908a3694f963412cfc7c33cba1d2d583e1c35ed769b"
+      },
+      "output": {
+        "mk": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+      }
+    },
+    {
+      "name": "wrong deviceId context (device A)",
+      "op": "open",
+      "input": {
+        "devicePrivate": "4444444444444444444444444444444444444444444444444444444444444444",
+        "deviceId": "65a000000000000000000011",
+        "approverPublicKey": "049a65173d48a0a0c706eeec2a75ae1f56793be988b2d407e9a7d3aba7574a9ea5101daceaadf42b661543a353e4f505ec41281df8535fecc5912ea39ed6b50568",
+        "wrap": "010000000000000000000000016220643e0ae5ef4da8289716031df042fb2fd397baa7c4339c34f908a3694f963412cfc7c33cba1d2d583e1c35ed769b"
+      },
+      "error": "authentication"
+    },
+    {
+      "name": "other device key (device A)",
+      "op": "open",
+      "input": {
+        "devicePrivate": "3333333333333333333333333333333333333333333333333333333333333333",
+        "deviceId": "65a000000000000000000012",
+        "approverPublicKey": "049a65173d48a0a0c706eeec2a75ae1f56793be988b2d407e9a7d3aba7574a9ea5101daceaadf42b661543a353e4f505ec41281df8535fecc5912ea39ed6b50568",
+        "wrap": "010000000000000000000000016220643e0ae5ef4da8289716031df042fb2fd397baa7c4339c34f908a3694f963412cfc7c33cba1d2d583e1c35ed769b"
+      },
+      "error": "authentication"
+    },
+    {
+      "name": "tampered approverPublicKey (other valid point)",
+      "op": "open",
+      "input": {
+        "devicePrivate": "4444444444444444444444444444444444444444444444444444444444444444",
+        "deviceId": "65a000000000000000000012",
+        "approverPublicKey": "044dd4f4d64c803bbacbeb82db4ae9323e4516895321fda186290ceb299b61f1c8a1f9721f3d6ecec8b0feecb288423fe0c8588e6d2982aced23fda55a75759f90",
+        "wrap": "010000000000000000000000016220643e0ae5ef4da8289716031df042fb2fd397baa7c4339c34f908a3694f963412cfc7c33cba1d2d583e1c35ed769b"
+      },
+      "error": "authentication"
+    },
+    {
+      "name": "approverPublicKey not on the curve",
+      "op": "open",
+      "input": {
+        "devicePrivate": "4444444444444444444444444444444444444444444444444444444444444444",
+        "deviceId": "65a000000000000000000012",
+        "approverPublicKey": "044dd4f4d64c803bbacbeb82db4ae9323e4516895321fda186290ceb299b61f1c8a1f9721f3d6ecec8b0feecb288423fe0c8588e6d2982aced23fda55a75759f91",
+        "wrap": "010000000000000000000000016220643e0ae5ef4da8289716031df042fb2fd397baa7c4339c34f908a3694f963412cfc7c33cba1d2d583e1c35ed769b"
+      },
+      "error": "invalid-input"
+    },
+    {
+      "name": "device scalar 0",
+      "op": "open",
+      "input": {
+        "devicePrivate": "0000000000000000000000000000000000000000000000000000000000000000",
+        "deviceId": "65a000000000000000000012",
+        "approverPublicKey": "049a65173d48a0a0c706eeec2a75ae1f56793be988b2d407e9a7d3aba7574a9ea5101daceaadf42b661543a353e4f505ec41281df8535fecc5912ea39ed6b50568",
+        "wrap": "010000000000000000000000016220643e0ae5ef4da8289716031df042fb2fd397baa7c4339c34f908a3694f963412cfc7c33cba1d2d583e1c35ed769b"
+      },
+      "error": "invalid-input"
+    },
+    {
+      "name": "device scalar n",
+      "op": "open",
+      "input": {
+        "devicePrivate": "ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551",
+        "deviceId": "65a000000000000000000012",
+        "approverPublicKey": "049a65173d48a0a0c706eeec2a75ae1f56793be988b2d407e9a7d3aba7574a9ea5101daceaadf42b661543a353e4f505ec41281df8535fecc5912ea39ed6b50568",
+        "wrap": "010000000000000000000000016220643e0ae5ef4da8289716031df042fb2fd397baa7c4339c34f908a3694f963412cfc7c33cba1d2d583e1c35ed769b"
+      },
+      "error": "invalid-input"
+    },
+    {
+      "name": "uppercase deviceId",
+      "op": "open",
+      "input": {
+        "devicePrivate": "4444444444444444444444444444444444444444444444444444444444444444",
+        "deviceId": "65A000000000000000000012",
+        "approverPublicKey": "049a65173d48a0a0c706eeec2a75ae1f56793be988b2d407e9a7d3aba7574a9ea5101daceaadf42b661543a353e4f505ec41281df8535fecc5912ea39ed6b50568",
+        "wrap": "010000000000000000000000016220643e0ae5ef4da8289716031df042fb2fd397baa7c4339c34f908a3694f963412cfc7c33cba1d2d583e1c35ed769b"
+      },
+      "error": "invalid-input"
+    }
+  ]
+}

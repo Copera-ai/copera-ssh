@@ -1,0 +1,77 @@
+{
+  "spec": "termio/v1",
+  "file": "hkdf",
+  "description": "HKDF-SHA256 derivations of E2E.md §3.1 (32-byte output, empty salt) and ownerProofHash",
+  "cases": [
+    {
+      "name": "recovery-kek from rk",
+      "op": "hkdf",
+      "input": {
+        "ikm": "606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d",
+        "info": "termio/v1/recovery-kek",
+        "salt": ""
+      },
+      "output": {
+        "okm": "a46f3d26b75d6414c68faf60360d76381740bcbe2e6ddf558ddaa80e983ef439"
+      }
+    },
+    {
+      "name": "wrap from MK",
+      "op": "hkdf",
+      "input": {
+        "ikm": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+        "info": "termio/v1/wrap",
+        "salt": ""
+      },
+      "output": {
+        "okm": "2f8bd4c9e6a6aee350e3b55dfcfcf407b2f56ca62b4ca550a3df4122aff40993"
+      }
+    },
+    {
+      "name": "owner-proof from MK",
+      "op": "hkdf",
+      "input": {
+        "ikm": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+        "info": "termio/v1/owner-proof",
+        "salt": ""
+      },
+      "output": {
+        "okm": "88be79b4db13d921db5951967e234580f1f0c9dd1509cbb4586850e73030c3a0"
+      }
+    },
+    {
+      "name": "item from VK (keyVersion 1)",
+      "op": "hkdf",
+      "input": {
+        "ikm": "202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f",
+        "info": "termio/v1/item",
+        "salt": ""
+      },
+      "output": {
+        "okm": "5de27d513846eaf20acc0a72dc9d36ee294e894afc3abf94717cf4bd513970fd"
+      }
+    },
+    {
+      "name": "item from VK' (keyVersion 2)",
+      "op": "hkdf",
+      "input": {
+        "ikm": "404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f",
+        "info": "termio/v1/item",
+        "salt": ""
+      },
+      "output": {
+        "okm": "44a32b80d31dac86334fb020cd4d5a85a77a120b64b4ba2eb8d409a5482ecad9"
+      }
+    },
+    {
+      "name": "ownerProofHash = SHA-256(ownerProof)",
+      "op": "sha256",
+      "input": {
+        "data": "88be79b4db13d921db5951967e234580f1f0c9dd1509cbb4586850e73030c3a0"
+      },
+      "output": {
+        "hash": "b771d517e1946613f51181925b94be5f691a392d0a3a9e4c46df9199057304da"
+      }
+    }
+  ]
+}

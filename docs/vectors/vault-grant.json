@@ -1,0 +1,412 @@
+{
+  "spec": "termio/v1",
+  "file": "vault-grant",
+  "description": "Authenticated vault grant of E2E.md §6.2. A member grant that fails with the pinned owner key is surfaced to the user as untrusted-granter",
+  "cases": [
+    {
+      "name": "owner self-grant (g = m)",
+      "op": "grant",
+      "input": {
+        "vaultId": "65a000000000000000000021",
+        "granterId": "65a000000000000000000001",
+        "granterPrivate": "1111111111111111111111111111111111111111111111111111111111111111",
+        "userId": "65a000000000000000000001",
+        "memberPublicKey": "040217e617f0b6443928278f96999e69a23a4f2c152bdf6d6cdf66e5b80282d4ed194a7debcb97712d2dda3ca85aa8765a56f45fc758599652f2897c65306e5794",
+        "keyVersion": 1,
+        "vk": "202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f",
+        "ephemeralPrivate": "5151515151515151515151515151515151515151515151515151515151515151",
+        "nonce": "000000000000000000000001"
+      },
+      "output": {
+        "granterPublicKey": "040217e617f0b6443928278f96999e69a23a4f2c152bdf6d6cdf66e5b80282d4ed194a7debcb97712d2dda3ca85aa8765a56f45fc758599652f2897c65306e5794",
+        "ephemeralPublicKey": "049a65173d48a0a0c706eeec2a75ae1f56793be988b2d407e9a7d3aba7574a9ea5101daceaadf42b661543a353e4f505ec41281df8535fecc5912ea39ed6b50568",
+        "context": "65a00000000000000000002165a00000000000000000000100000001",
+        "ikm": "c87d24fc80e40c7024aebcb35ec8a14606ecfc3cb74ceeb63ad261e0a630fd1ba83a07d6ae918359debcc385da1e416eb83417435079ca8db06005e107c309a0",
+        "grantKey": "fa0c76870f9e8a04e82420a1d001307a5bf4ee4bfceffc139d8d2eb053b80423",
+        "wrap": "01000000000000000000000001478d8bbaae945f4874c63c8b6dec5afea93da2daf1e0f8fd9fb8adecda5d24d554c8782fd44082fb8fdca8bbe880de84"
+      }
+    },
+    {
+      "name": "owner grants invitee",
+      "op": "grant",
+      "input": {
+        "vaultId": "65a000000000000000000021",
+        "granterId": "65a000000000000000000001",
+        "granterPrivate": "1111111111111111111111111111111111111111111111111111111111111111",
+        "userId": "65a000000000000000000002",
+        "memberPublicKey": "04d65a93977caa3d1b081852ff57a79e465f1660577304baead505dd3a48589cf350185e895372df6221ea3a137557e473fddb6755f05bd507c3c533fce9c91285",
+        "keyVersion": 1,
+        "vk": "202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f",
+        "ephemeralPrivate": "5252525252525252525252525252525252525252525252525252525252525252",
+        "nonce": "000000000000000000000002"
+      },
+      "output": {
+        "granterPublicKey": "040217e617f0b6443928278f96999e69a23a4f2c152bdf6d6cdf66e5b80282d4ed194a7debcb97712d2dda3ca85aa8765a56f45fc758599652f2897c65306e5794",
+        "ephemeralPublicKey": "044dd4f4d64c803bbacbeb82db4ae9323e4516895321fda186290ceb299b61f1c8a1f9721f3d6ecec8b0feecb288423fe0c8588e6d2982aced23fda55a75759f90",
+        "context": "65a00000000000000000002165a00000000000000000000200000001",
+        "ikm": "069a27207637fd511fc903cae8da73dab58d98149f691bb2a75a5580d23a5697ccfc261f58193c98ca4ad4a53bbac6f0ee29bc4d48438090446908622ca79af6",
+        "grantKey": "22f8a0d96dff742ff49afe78f8d2999a1dbefa0e1b64ada5d5e71c47c4bd2436",
+        "wrap": "01000000000000000000000002ff88918593941cfcb0290c1ff110704ed43e49cba8fcc61e5c1b884af853884976af7e4df3371afca851439db88fe397"
+      }
+    },
+    {
+      "name": "owner opens its self-grant with its own IK",
+      "op": "open",
+      "input": {
+        "vaultId": "65a000000000000000000021",
+        "userId": "65a000000000000000000001",
+        "keyVersion": 1,
+        "memberPrivate": "1111111111111111111111111111111111111111111111111111111111111111",
+        "granterPublicKey": "040217e617f0b6443928278f96999e69a23a4f2c152bdf6d6cdf66e5b80282d4ed194a7debcb97712d2dda3ca85aa8765a56f45fc758599652f2897c65306e5794",
+        "ephemeralPublicKey": "049a65173d48a0a0c706eeec2a75ae1f56793be988b2d407e9a7d3aba7574a9ea5101daceaadf42b661543a353e4f505ec41281df8535fecc5912ea39ed6b50568",
+        "wrap": "01000000000000000000000001478d8bbaae945f4874c63c8b6dec5afea93da2daf1e0f8fd9fb8adecda5d24d554c8782fd44082fb8fdca8bbe880de84"
+      },
+      "output": {
+        "vk": "202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f"
+      }
+    },
+    {
+      "name": "invitee opens with the pinned owner key",
+      "op": "open",
+      "input": {
+        "vaultId": "65a000000000000000000021",
+        "userId": "65a000000000000000000002",
+        "keyVersion": 1,
+        "memberPrivate": "2222222222222222222222222222222222222222222222222222222222222222",
+        "granterPublicKey": "040217e617f0b6443928278f96999e69a23a4f2c152bdf6d6cdf66e5b80282d4ed194a7debcb97712d2dda3ca85aa8765a56f45fc758599652f2897c65306e5794",
+        "ephemeralPublicKey": "044dd4f4d64c803bbacbeb82db4ae9323e4516895321fda186290ceb299b61f1c8a1f9721f3d6ecec8b0feecb288423fe0c8588e6d2982aced23fda55a75759f90",
+        "wrap": "01000000000000000000000002ff88918593941cfcb0290c1ff110704ed43e49cba8fcc61e5c1b884af853884976af7e4df3371afca851439db88fe397"
+      },
+      "output": {
+        "vk": "202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f"
+      }
+    },
+    {
+      "name": "different granter key",
+      "op": "open",
+      "input": {
+        "vaultId": "65a000000000000000000021",
+        "userId": "65a000000000000000000002",
+        "keyVersion": 1,
+        "memberPrivate": "2222222222222222222222222222222222222222222222222222222222222222",
+        "granterPublicKey": "0451a7580833898ea1b183cbd7350a4099078c6ef1c1e18e970cd7683035f25e7d0110522712b0b5a7cff081685486984a94e6831edac46e7360fa9d834a7a81a1",
+        "ephemeralPublicKey": "044dd4f4d64c803bbacbeb82db4ae9323e4516895321fda186290ceb299b61f1c8a1f9721f3d6ecec8b0feecb288423fe0c8588e6d2982aced23fda55a75759f90",
+        "wrap": "01000000000000000000000002ff88918593941cfcb0290c1ff110704ed43e49cba8fcc61e5c1b884af853884976af7e4df3371afca851439db88fe397"
+      },
+      "error": "authentication"
+    },
+    {
+      "name": "wrong vaultId context",
+      "op": "open",
+      "input": {
+        "vaultId": "65a000000000000000000022",
+        "userId": "65a000000000000000000002",
+        "keyVersion": 1,
+        "memberPrivate": "2222222222222222222222222222222222222222222222222222222222222222",
+        "granterPublicKey": "040217e617f0b6443928278f96999e69a23a4f2c152bdf6d6cdf66e5b80282d4ed194a7debcb97712d2dda3ca85aa8765a56f45fc758599652f2897c65306e5794",
+        "ephemeralPublicKey": "044dd4f4d64c803bbacbeb82db4ae9323e4516895321fda186290ceb299b61f1c8a1f9721f3d6ecec8b0feecb288423fe0c8588e6d2982aced23fda55a75759f90",
+        "wrap": "01000000000000000000000002ff88918593941cfcb0290c1ff110704ed43e49cba8fcc61e5c1b884af853884976af7e4df3371afca851439db88fe397"
+      },
+      "error": "authentication"
+    },
+    {
+      "name": "wrong userId context",
+      "op": "open",
+      "input": {
+        "vaultId": "65a000000000000000000021",
+        "userId": "65a000000000000000000001",
+        "keyVersion": 1,
+        "memberPrivate": "2222222222222222222222222222222222222222222222222222222222222222",
+        "granterPublicKey": "040217e617f0b6443928278f96999e69a23a4f2c152bdf6d6cdf66e5b80282d4ed194a7debcb97712d2dda3ca85aa8765a56f45fc758599652f2897c65306e5794",
+        "ephemeralPublicKey": "044dd4f4d64c803bbacbeb82db4ae9323e4516895321fda186290ceb299b61f1c8a1f9721f3d6ecec8b0feecb288423fe0c8588e6d2982aced23fda55a75759f90",
+        "wrap": "01000000000000000000000002ff88918593941cfcb0290c1ff110704ed43e49cba8fcc61e5c1b884af853884976af7e4df3371afca851439db88fe397"
+      },
+      "error": "authentication"
+    },
+    {
+      "name": "wrong keyVersion context",
+      "op": "open",
+      "input": {
+        "vaultId": "65a000000000000000000021",
+        "userId": "65a000000000000000000002",
+        "keyVersion": 2,
+        "memberPrivate": "2222222222222222222222222222222222222222222222222222222222222222",
+        "granterPublicKey": "040217e617f0b6443928278f96999e69a23a4f2c152bdf6d6cdf66e5b80282d4ed194a7debcb97712d2dda3ca85aa8765a56f45fc758599652f2897c65306e5794",
+        "ephemeralPublicKey": "044dd4f4d64c803bbacbeb82db4ae9323e4516895321fda186290ceb299b61f1c8a1f9721f3d6ecec8b0feecb288423fe0c8588e6d2982aced23fda55a75759f90",
+        "wrap": "01000000000000000000000002ff88918593941cfcb0290c1ff110704ed43e49cba8fcc61e5c1b884af853884976af7e4df3371afca851439db88fe397"
+      },
+      "error": "authentication"
+    },
+    {
+      "name": "other member's key",
+      "op": "open",
+      "input": {
+        "vaultId": "65a000000000000000000021",
+        "userId": "65a000000000000000000002",
+        "keyVersion": 1,
+        "memberPrivate": "4444444444444444444444444444444444444444444444444444444444444444",
+        "granterPublicKey": "040217e617f0b6443928278f96999e69a23a4f2c152bdf6d6cdf66e5b80282d4ed194a7debcb97712d2dda3ca85aa8765a56f45fc758599652f2897c65306e5794",
+        "ephemeralPublicKey": "044dd4f4d64c803bbacbeb82db4ae9323e4516895321fda186290ceb299b61f1c8a1f9721f3d6ecec8b0feecb288423fe0c8588e6d2982aced23fda55a75759f90",
+        "wrap": "01000000000000000000000002ff88918593941cfcb0290c1ff110704ed43e49cba8fcc61e5c1b884af853884976af7e4df3371afca851439db88fe397"
+      },
+      "error": "authentication"
+    },
+    {
+      "name": "context keyVersion 1",
+      "op": "context",
+      "input": {
+        "vaultId": "65a000000000000000000021",
+        "userId": "65a000000000000000000002",
+        "keyVersion": 1
+      },
+      "output": {
+        "context": "65a00000000000000000002165a00000000000000000000200000001",
+        "keyVersionBytes": "00000001"
+      }
+    },
+    {
+      "name": "context keyVersion 2",
+      "op": "context",
+      "input": {
+        "vaultId": "65a000000000000000000021",
+        "userId": "65a000000000000000000002",
+        "keyVersion": 2
+      },
+      "output": {
+        "context": "65a00000000000000000002165a00000000000000000000200000002",
+        "keyVersionBytes": "00000002"
+      }
+    },
+    {
+      "name": "context keyVersion 2147483647",
+      "op": "context",
+      "input": {
+        "vaultId": "65a000000000000000000021",
+        "userId": "65a000000000000000000002",
+        "keyVersion": 2147483647
+      },
+      "output": {
+        "context": "65a00000000000000000002165a0000000000000000000027fffffff",
+        "keyVersionBytes": "7fffffff"
+      }
+    },
+    {
+      "name": "context keyVersion 0",
+      "op": "context",
+      "input": {
+        "vaultId": "65a000000000000000000021",
+        "userId": "65a000000000000000000002",
+        "keyVersion": 0
+      },
+      "error": "invalid-input"
+    },
+    {
+      "name": "context keyVersion 2147483648",
+      "op": "context",
+      "input": {
+        "vaultId": "65a000000000000000000021",
+        "userId": "65a000000000000000000002",
+        "keyVersion": 2147483648
+      },
+      "error": "invalid-input"
+    },
+    {
+      "name": "grant: keyVersion 0",
+      "op": "grant",
+      "input": {
+        "vaultId": "65a000000000000000000021",
+        "granterId": "65a000000000000000000001",
+        "granterPrivate": "1111111111111111111111111111111111111111111111111111111111111111",
+        "userId": "65a000000000000000000002",
+        "memberPublicKey": "04d65a93977caa3d1b081852ff57a79e465f1660577304baead505dd3a48589cf350185e895372df6221ea3a137557e473fddb6755f05bd507c3c533fce9c91285",
+        "keyVersion": 0,
+        "vk": "202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f",
+        "ephemeralPrivate": "5252525252525252525252525252525252525252525252525252525252525252",
+        "nonce": "000000000000000000000003"
+      },
+      "error": "invalid-input"
+    },
+    {
+      "name": "grant: keyVersion 2^31",
+      "op": "grant",
+      "input": {
+        "vaultId": "65a000000000000000000021",
+        "granterId": "65a000000000000000000001",
+        "granterPrivate": "1111111111111111111111111111111111111111111111111111111111111111",
+        "userId": "65a000000000000000000002",
+        "memberPublicKey": "04d65a93977caa3d1b081852ff57a79e465f1660577304baead505dd3a48589cf350185e895372df6221ea3a137557e473fddb6755f05bd507c3c533fce9c91285",
+        "keyVersion": 2147483648,
+        "vk": "202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f",
+        "ephemeralPrivate": "5252525252525252525252525252525252525252525252525252525252525252",
+        "nonce": "000000000000000000000003"
+      },
+      "error": "invalid-input"
+    },
+    {
+      "name": "grant: member key off the curve",
+      "op": "grant",
+      "input": {
+        "vaultId": "65a000000000000000000021",
+        "granterId": "65a000000000000000000001",
+        "granterPrivate": "1111111111111111111111111111111111111111111111111111111111111111",
+        "userId": "65a000000000000000000002",
+        "memberPublicKey": "04d65a93977caa3d1b081852ff57a79e465f1660577304baead505dd3a48589cf350185e895372df6221ea3a137557e473fddb6755f05bd507c3c533fce9c91284",
+        "keyVersion": 1,
+        "vk": "202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f",
+        "ephemeralPrivate": "5252525252525252525252525252525252525252525252525252525252525252",
+        "nonce": "000000000000000000000003"
+      },
+      "error": "invalid-input"
+    },
+    {
+      "name": "grant: granter scalar n",
+      "op": "grant",
+      "input": {
+        "vaultId": "65a000000000000000000021",
+        "granterId": "65a000000000000000000001",
+        "granterPrivate": "ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551",
+        "userId": "65a000000000000000000002",
+        "memberPublicKey": "04d65a93977caa3d1b081852ff57a79e465f1660577304baead505dd3a48589cf350185e895372df6221ea3a137557e473fddb6755f05bd507c3c533fce9c91285",
+        "keyVersion": 1,
+        "vk": "202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f",
+        "ephemeralPrivate": "5252525252525252525252525252525252525252525252525252525252525252",
+        "nonce": "000000000000000000000003"
+      },
+      "error": "invalid-input"
+    },
+    {
+      "name": "grant: ephemeral scalar 0",
+      "op": "grant",
+      "input": {
+        "vaultId": "65a000000000000000000021",
+        "granterId": "65a000000000000000000001",
+        "granterPrivate": "1111111111111111111111111111111111111111111111111111111111111111",
+        "userId": "65a000000000000000000002",
+        "memberPublicKey": "04d65a93977caa3d1b081852ff57a79e465f1660577304baead505dd3a48589cf350185e895372df6221ea3a137557e473fddb6755f05bd507c3c533fce9c91285",
+        "keyVersion": 1,
+        "vk": "202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f",
+        "ephemeralPrivate": "0000000000000000000000000000000000000000000000000000000000000000",
+        "nonce": "000000000000000000000003"
+      },
+      "error": "invalid-input"
+    },
+    {
+      "name": "open: ephemeral key off the curve",
+      "op": "open",
+      "input": {
+        "vaultId": "65a000000000000000000021",
+        "userId": "65a000000000000000000002",
+        "keyVersion": 1,
+        "memberPrivate": "2222222222222222222222222222222222222222222222222222222222222222",
+        "granterPublicKey": "040217e617f0b6443928278f96999e69a23a4f2c152bdf6d6cdf66e5b80282d4ed194a7debcb97712d2dda3ca85aa8765a56f45fc758599652f2897c65306e5794",
+        "ephemeralPublicKey": "044dd4f4d64c803bbacbeb82db4ae9323e4516895321fda186290ceb299b61f1c8a1f9721f3d6ecec8b0feecb288423fe0c8588e6d2982aced23fda55a75759f91",
+        "wrap": "01000000000000000000000002ff88918593941cfcb0290c1ff110704ed43e49cba8fcc61e5c1b884af853884976af7e4df3371afca851439db88fe397"
+      },
+      "error": "invalid-input"
+    },
+    {
+      "name": "open: granter key off the curve",
+      "op": "open",
+      "input": {
+        "vaultId": "65a000000000000000000021",
+        "userId": "65a000000000000000000002",
+        "keyVersion": 1,
+        "memberPrivate": "2222222222222222222222222222222222222222222222222222222222222222",
+        "granterPublicKey": "040217e617f0b6443928278f96999e69a23a4f2c152bdf6d6cdf66e5b80282d4ed194a7debcb97712d2dda3ca85aa8765a56f45fc758599652f2897c65306e5795",
+        "ephemeralPublicKey": "044dd4f4d64c803bbacbeb82db4ae9323e4516895321fda186290ceb299b61f1c8a1f9721f3d6ecec8b0feecb288423fe0c8588e6d2982aced23fda55a75759f90",
+        "wrap": "01000000000000000000000002ff88918593941cfcb0290c1ff110704ed43e49cba8fcc61e5c1b884af853884976af7e4df3371afca851439db88fe397"
+      },
+      "error": "invalid-input"
+    },
+    {
+      "name": "open: granter key of 64 bytes",
+      "op": "open",
+      "input": {
+        "vaultId": "65a000000000000000000021",
+        "userId": "65a000000000000000000002",
+        "keyVersion": 1,
+        "memberPrivate": "2222222222222222222222222222222222222222222222222222222222222222",
+        "granterPublicKey": "040217e617f0b6443928278f96999e69a23a4f2c152bdf6d6cdf66e5b80282d4ed194a7debcb97712d2dda3ca85aa8765a56f45fc758599652f2897c65306e57",
+        "ephemeralPublicKey": "044dd4f4d64c803bbacbeb82db4ae9323e4516895321fda186290ceb299b61f1c8a1f9721f3d6ecec8b0feecb288423fe0c8588e6d2982aced23fda55a75759f90",
+        "wrap": "01000000000000000000000002ff88918593941cfcb0290c1ff110704ed43e49cba8fcc61e5c1b884af853884976af7e4df3371afca851439db88fe397"
+      },
+      "error": "invalid-input"
+    },
+    {
+      "name": "open: member scalar 0",
+      "op": "open",
+      "input": {
+        "vaultId": "65a000000000000000000021",
+        "userId": "65a000000000000000000002",
+        "keyVersion": 1,
+        "memberPrivate": "0000000000000000000000000000000000000000000000000000000000000000",
+        "granterPublicKey": "040217e617f0b6443928278f96999e69a23a4f2c152bdf6d6cdf66e5b80282d4ed194a7debcb97712d2dda3ca85aa8765a56f45fc758599652f2897c65306e5794",
+        "ephemeralPublicKey": "044dd4f4d64c803bbacbeb82db4ae9323e4516895321fda186290ceb299b61f1c8a1f9721f3d6ecec8b0feecb288423fe0c8588e6d2982aced23fda55a75759f90",
+        "wrap": "01000000000000000000000002ff88918593941cfcb0290c1ff110704ed43e49cba8fcc61e5c1b884af853884976af7e4df3371afca851439db88fe397"
+      },
+      "error": "invalid-input"
+    },
+    {
+      "name": "open: member scalar n",
+      "op": "open",
+      "input": {
+        "vaultId": "65a000000000000000000021",
+        "userId": "65a000000000000000000002",
+        "keyVersion": 1,
+        "memberPrivate": "ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551",
+        "granterPublicKey": "040217e617f0b6443928278f96999e69a23a4f2c152bdf6d6cdf66e5b80282d4ed194a7debcb97712d2dda3ca85aa8765a56f45fc758599652f2897c65306e5794",
+        "ephemeralPublicKey": "044dd4f4d64c803bbacbeb82db4ae9323e4516895321fda186290ceb299b61f1c8a1f9721f3d6ecec8b0feecb288423fe0c8588e6d2982aced23fda55a75759f90",
+        "wrap": "01000000000000000000000002ff88918593941cfcb0290c1ff110704ed43e49cba8fcc61e5c1b884af853884976af7e4df3371afca851439db88fe397"
+      },
+      "error": "invalid-input"
+    },
+    {
+      "name": "open: keyVersion 0",
+      "op": "open",
+      "input": {
+        "vaultId": "65a000000000000000000021",
+        "userId": "65a000000000000000000002",
+        "keyVersion": 0,
+        "memberPrivate": "2222222222222222222222222222222222222222222222222222222222222222",
+        "granterPublicKey": "040217e617f0b6443928278f96999e69a23a4f2c152bdf6d6cdf66e5b80282d4ed194a7debcb97712d2dda3ca85aa8765a56f45fc758599652f2897c65306e5794",
+        "ephemeralPublicKey": "044dd4f4d64c803bbacbeb82db4ae9323e4516895321fda186290ceb299b61f1c8a1f9721f3d6ecec8b0feecb288423fe0c8588e6d2982aced23fda55a75759f90",
+        "wrap": "01000000000000000000000002ff88918593941cfcb0290c1ff110704ed43e49cba8fcc61e5c1b884af853884976af7e4df3371afca851439db88fe397"
+      },
+      "error": "invalid-input"
+    },
+    {
+      "name": "open: uppercase vaultId",
+      "op": "open",
+      "input": {
+        "vaultId": "65A000000000000000000021",
+        "userId": "65a000000000000000000002",
+        "keyVersion": 1,
+        "memberPrivate": "2222222222222222222222222222222222222222222222222222222222222222",
+        "granterPublicKey": "040217e617f0b6443928278f96999e69a23a4f2c152bdf6d6cdf66e5b80282d4ed194a7debcb97712d2dda3ca85aa8765a56f45fc758599652f2897c65306e5794",
+        "ephemeralPublicKey": "044dd4f4d64c803bbacbeb82db4ae9323e4516895321fda186290ceb299b61f1c8a1f9721f3d6ecec8b0feecb288423fe0c8588e6d2982aced23fda55a75759f90",
+        "wrap": "01000000000000000000000002ff88918593941cfcb0290c1ff110704ed43e49cba8fcc61e5c1b884af853884976af7e4df3371afca851439db88fe397"
+      },
+      "error": "invalid-input"
+    },
+    {
+      "name": "context: uppercase vaultId",
+      "op": "context",
+      "input": {
+        "vaultId": "65A000000000000000000021",
+        "userId": "65a000000000000000000002",
+        "keyVersion": 1
+      },
+      "error": "invalid-input"
+    },
+    {
+      "name": "context: wrong-length userId",
+      "op": "context",
+      "input": {
+        "vaultId": "65a000000000000000000021",
+        "userId": "65a0000000000000000000",
+        "keyVersion": 1
+      },
+      "error": "invalid-input"
+    }
+  ]
+}
