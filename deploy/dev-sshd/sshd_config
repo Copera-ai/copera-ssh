@@ -1,0 +1,24 @@
+# Modern test sshd (dev only).
+Port 22
+HostKey /etc/ssh/ssh_host_ed25519_key
+HostKey /etc/ssh/ssh_host_ecdsa_key
+HostKey /etc/ssh/ssh_host_rsa_key
+AuthorizedKeysFile /etc/ssh/authorized_keys/%u
+UsePAM yes
+KbdInteractiveAuthentication yes
+PasswordAuthentication yes
+PermitRootLogin no
+LogLevel VERBOSE
+Subsystem sftp internal-sftp
+MaxStartups 100:30:200
+MaxSessions 64
+ClientAliveInterval 0
+# Deterministic tests: wrong-password runs must not block other clients.
+PerSourcePenalties no
+
+Match User pw
+    AuthenticationMethods password
+Match User key
+    AuthenticationMethods publickey
+Match User kbd
+    AuthenticationMethods keyboard-interactive

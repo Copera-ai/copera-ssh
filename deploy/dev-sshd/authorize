@@ -1,0 +1,10 @@
+#!/bin/sh
+# Usage: authorize <user> < public-keys   (replaces the user's authorized keys)
+#        authorize <user> --clear
+set -eu
+user="$1"
+f="/etc/ssh/authorized_keys/$user"
+if [ "${2:-}" = "--clear" ]; then rm -f "$f"; exit 0; fi
+cat > "$f.tmp"
+chmod 644 "$f.tmp"
+mv "$f.tmp" "$f"

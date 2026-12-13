@@ -1,0 +1,15 @@
+# Legacy-only test sshd (dev only): emulates an old server. Offers nothing modern.
+Port 22
+HostKey /etc/ssh/legacy_host_rsa_key
+HostKeyAlgorithms ssh-rsa
+PubkeyAcceptedAlgorithms ssh-rsa
+KexAlgorithms diffie-hellman-group14-sha1
+Ciphers aes128-cbc
+MACs hmac-sha1
+AuthorizedKeysFile /etc/ssh/authorized_keys/%u
+UsePAM yes
+KbdInteractiveAuthentication no
+PasswordAuthentication yes
+PermitRootLogin no
+LogLevel VERBOSE
+Subsystem sftp internal-sftp

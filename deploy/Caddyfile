@@ -1,0 +1,55 @@
+# Internal router for the production stack. Cloudflare terminates TLS and the
+# tunnel (cloudflared) sends plain HTTP to caddy:80; nothing is published on
+# the host. Public hostname in the tunnel: termio.christiancuri.dev.
+{
+	admin off
+	auto_https off
+	persist_config off
+	servers {
+		# cloudflared reaches us over the compose network.
+		trusted_proxies static private_ranges
+		# Cloudflare sets Cf-Connecting-Ip (clients cannot spoof it). Never
+		# read X-Forwarded-For: Cloudflare appends to whatever the client sent.
+		client_ip_headers Cf-Connecting-Ip
+	}
+}
+
+# Container healthcheck endpoint (not routed by the tunnel).
+:8088 {
+	respond /healthz 200
+}
+
+http://termio.christiancuri.dev {
+	header Strict-Transport-Security "max-age=31536000; includeSubDomains"
+
+	# The API mounts every route under /api (health: /api/health).
+	handle /api/* {
+		# The API enforces per-route limits (1 MB JSON, 48 MB item batch,
+		# 128 MB vault rotation); this only caps above the largest. Cloudflare
+		# itself rejects bodies over 100 MB on the Free plan.
+		request_body {
+			max_size 130MB
+		}
+		reverse_proxy api:3000 {
+			# Replace (not append to) X-Forwarded-For with the client IP Caddy
+			# derived from Cf-Connecting-Ip (set by Cloudflare, not spoofable).
+			# The API trusts exactly this one hop (TRUST_PROXY=true,
+			# apps/api/src/infra/client-ip.ts).
+			header_up X-Forwarded-For {client_ip}
+			# Never buffer: /api/sync/events is a long-lived SSE stream. The
+			# API pings every 25 s, under Cloudflare's 100 s idle timeout.
+			flush_interval -1
+			transport http {
+				dial_timeout 5s
+				response_header_timeout 1m
+				# No read/write timeouts: they would cut SSE streams.
+			}
+		}
+	}
+
+	handle {
+		# Compression only for the SPA: never wrap the SSE stream.
+		encode zstd gzip
+		reverse_proxy web:8080
+	}
+}

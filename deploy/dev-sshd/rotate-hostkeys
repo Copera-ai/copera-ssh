@@ -1,0 +1,7 @@
+#!/bin/sh
+# Replaces every host key (simulates a reinstalled or spoofed server) and reloads sshd.
+set -eu
+rm -f /etc/ssh/ssh_host_* /etc/ssh/legacy_host_rsa_key*
+ssh-keygen -A >/dev/null
+ssh-keygen -q -t rsa -b 3072 -N '' -f /etc/ssh/legacy_host_rsa_key
+pkill -HUP -x sshd || true

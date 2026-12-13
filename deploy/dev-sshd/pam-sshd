@@ -1,0 +1,9 @@
+# PAM stack for the test sshd. keyboard-interactive for `kbd` asks two separate prompts:
+# the Unix password, then a TOTP "Verification code". Other users only use pam_unix.
+auth    required    pam_unix.so
+auth    [success=1 default=ignore] pam_succeed_if.so user != kbd quiet
+auth    required    pam_google_authenticator.so nullok
+auth    optional    pam_permit.so
+account required    pam_unix.so
+session required    pam_unix.so
+password required   pam_unix.so

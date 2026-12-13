@@ -1,0 +1,6 @@
+#!/bin/sh
+# Runs sshd in the foreground with the config given as $1 (modern by default).
+set -eu
+config="${1:-/etc/ssh/sshd_config}"
+/usr/sbin/sshd -t -f "$config"
+exec /usr/sbin/sshd -D -e -f "$config"

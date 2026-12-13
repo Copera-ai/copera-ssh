@@ -1,0 +1,45 @@
+# Local development and integration tests only. Never used in production.
+#   docker compose -f deploy/compose.dev.yml up -d
+#   MONGODB_URI=mongodb://127.0.0.1:27017/?replicaSet=rs0
+# Single-node replica set: the API needs transactions (vault rotation).
+# Bound to 127.0.0.1 only.
+# sshd / sshd-legacy: disposable OpenSSH test servers (deploy/dev-sshd/README.md),
+#   127.0.0.1:2222 (modern) and 127.0.0.1:2223 (legacy algorithms only).
+name: termio-dev
+
+services:
+  mongo:
+    image: mongo:8.0
+    command: ["--replSet", "rs0", "--bind_ip_all", "--port", "27017"]
+    ports:
+      - "127.0.0.1:27017:27017"
+    volumes:
+      - mongo-data:/data/db
+    # Initiates the replica set on first start; afterwards only reports status.
+    healthcheck:
+      test:
+        - CMD
+        - mongosh
+        - --quiet
+        - --eval
+        - "try { rs.status().ok } catch (e) { rs.initiate({ _id: 'rs0', members: [{ _id: 0, host: 'localhost:27017' }] }).ok }"
+      interval: 5s
+      timeout: 10s
+      start_period: 10s
+      retries: 20
+
+  sshd:
+    build: ./dev-sshd
+    image: termio-dev-sshd:local
+    ports:
+      - "127.0.0.1:2222:22"
+
+  sshd-legacy:
+    image: termio-dev-sshd:local
+    depends_on: [sshd]
+    command: ["/etc/ssh/sshd_config.legacy"]
+    ports:
+      - "127.0.0.1:2223:22"
+
+volumes:
+  mongo-data:

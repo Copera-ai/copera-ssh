@@ -1,0 +1,42 @@
+{
+  "name": "@termio/api",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Termio API: accounts, devices, opaque key material, vaults and encrypted item sync.",
+  "license": "AGPL-3.0-only",
+  "type": "module",
+  "main": "dist/main.js",
+  "engines": {
+    "node": ">=26.0.0"
+  },
+  "scripts": {
+    "dev": "tsc -p tsconfig.build.json && (tsc -p tsconfig.build.json --watch --preserveWatchOutput & node --watch --env-file-if-exists=.env --enable-source-maps dist/main.js)",
+    "build": "rm -rf dist && tsc -p tsconfig.build.json",
+    "start": "node --env-file-if-exists=.env --enable-source-maps dist/main.js",
+    "type-check": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest --watch false",
+    "test:integration": "vitest --watch false --config vitest.integration.config.ts",
+    "create-user": "tsc -p tsconfig.build.json && node --env-file-if-exists=.env --enable-source-maps dist/cli/create-user.js",
+    "scenario": "node src/scenario/cli.ts"
+  },
+  "dependencies": {
+    "@fastify/cors": "catalog:server",
+    "@fastify/rate-limit": "catalog:server",
+    "@node-rs/argon2": "catalog:server",
+    "@termio/common": "workspace:*",
+    "@typegoose/typegoose": "catalog:server",
+    "fastify": "catalog:server",
+    "fastify-decorators": "catalog:server",
+    "jose": "catalog:server",
+    "mongoose": "catalog:server",
+    "pino": "catalog:server",
+    "reflect-metadata": "catalog:server",
+    "zod": "catalog:utils"
+  },
+  "devDependencies": {
+    "@types/node": "catalog:devDeps",
+    "pino-pretty": "catalog:devDeps",
+    "typescript": "catalog:devDeps",
+    "vitest": "catalog:devDeps"
+  }
+}
