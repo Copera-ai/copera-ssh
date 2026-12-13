@@ -1,0 +1,212 @@
+# Termio for macOS — XcodeGen spec. Single source of truth for signing, entitlements and
+# Info.plist keys. Run `make gen` after editing; never edit the generated Termio.xcodeproj
+# (it is gitignored).
+#
+# Branding: APP_NAME and BUNDLE_ID come from brand/brand.json. The Makefile exports them
+# into `xcodegen generate`, which expands ${APP_NAME} / ${BUNDLE_ID} below into build
+# settings. The bundle id is a protocol constant: it never changes after the first release,
+# whatever the display name becomes. Code identifiers (Termio, TermioKit) stay fixed.
+name: Termio
+
+options:
+  bundleIdPrefix: dev.christiancuri
+  deploymentTarget:
+    macOS: "26.0"
+  createIntermediateGroups: true
+  groupSortPosition: top
+  generateEmptyDirectories: false
+
+packages:
+  TermioKit:
+    path: Packages/TermioKit
+  Sparkle:
+    url: https://github.com/sparkle-project/Sparkle
+    # Termio/Updates/Updater.swift. Keep in sync with SPARKLE_VERSION in scripts/sparkle-tools.sh.
+    exactVersion: 2.10.0
+
+settings:
+  base:
+    APP_NAME: ${APP_NAME}
+    BUNDLE_ID: ${BUNDLE_ID}
+    # GitHub owner/repo from brand/brand.json (the Makefile exports APP_REPO): the Sparkle feed.
+    APP_REPO: ${APP_REPO}
+    # Sparkle EdDSA public key. `make build` / scripts/release.sh pass the real value from the
+    # gitignored .sparkle-public-key on the xcodebuild command line; without it this placeholder
+    # stays and the updater is off (Updater.isConfigured). Release builds refuse the placeholder.
+    SPARKLE_PUBLIC_KEY: SPARKLE_PUBLIC_KEY_NOT_SET
+    SWIFT_VERSION: "6.0"
+    SWIFT_STRICT_CONCURRENCY: complete
+    ARCHS: arm64
+    EXCLUDED_ARCHS: x86_64
+    ONLY_ACTIVE_ARCH: "YES"
+    MACOSX_DEPLOYMENT_TARGET: "26.0"
+    # No team in the repo: `make build` passes DEVELOPMENT_TEAM (from $TEAM_ID or the
+    # gitignored .team-id file) on the xcodebuild command line. Debug builds are signed too,
+    # so keychain items and TCC grants survive rebuilds.
+    CODE_SIGN_STYLE: Automatic
+    CODE_SIGN_IDENTITY: Apple Development
+    DEVELOPMENT_TEAM: "$(TEAM_ID)"
+    ENABLE_HARDENED_RUNTIME: "YES"
+    DEAD_CODE_STRIPPING: "YES"
+    MARKETING_VERSION: "0.1.0"
+    # Placeholder for local builds; Release builds fail with it (see preBuildScripts).
+    CURRENT_PROJECT_VERSION: "1"
+  configs:
+    # Sync API (docs/sync.md). Debug talks to the local API from `pnpm dev`.
+    Debug:
+      TERMIO_API_BASE_URL: http://127.0.0.1:3000/api
+    Release:
+      TERMIO_API_BASE_URL: https://termio.christiancuri.dev/api
+
+targets:
+  Termio:
+    type: application
+    platform: macOS
+    sources:
+      - path: Termio
+        excludes:
+          - Info.plist
+          - Termio.entitlements
+    dependencies:
+      - package: TermioKit
+        product: TermioCore
+      - package: TermioKit
+        product: VaultCrypto
+      - package: TermioKit
+        product: APIKit
+      - package: TermioKit
+        product: SyncKit
+      - package: TermioKit
+        product: SSHTransport
+      - package: TermioKit
+        product: SFTPKit
+      - package: TermioKit
+        product: TerminalKit
+      - package: TermioKit
+        product: UpdateKit
+      - package: Sparkle
+      # SSH helpers (docs/transport.md): built from the package sources as command-line tools and
+      # copied, signed with the app's identity + hardened runtime, into Contents/Helpers.
+      - target: termio-askpass
+        embed: true
+        codeSign: true
+        copy:
+          destination: wrapper
+          subpath: Contents/Helpers
+      - target: termio-pty
+        embed: true
+        codeSign: true
+        copy:
+          destination: wrapper
+          subpath: Contents/Helpers
+    preBuildScripts:
+      # Sparkle compares CFBundleVersion: a Release build must carry a real, growing build
+      # number. The release script passes CURRENT_PROJECT_VERSION=<git commit count>.
+      - name: Require release build number
+        basedOnDependencyAnalysis: false
+        script: |
+          if [ "$CONFIGURATION" = "Release" ] && [ "$CURRENT_PROJECT_VERSION" = "1" ]; then
+            echo "error: Release builds need a real build number (CURRENT_PROJECT_VERSION = git commit count)."
+            exit 1
+          fi
+      - name: Require Sparkle public key in Release
+        basedOnDependencyAnalysis: false
+        script: |
+          if [ "$CONFIGURATION" = "Release" ] && [ "$SPARKLE_PUBLIC_KEY" = "SPARKLE_PUBLIC_KEY_NOT_SET" ]; then
+            echo "error: Release builds need SPARKLE_PUBLIC_KEY (apps/macos/.sparkle-public-key)."
+            exit 1
+          fi
+    settings:
+      base:
+        PRODUCT_NAME: $(APP_NAME)
+        PRODUCT_MODULE_NAME: Termio
+        PRODUCT_BUNDLE_IDENTIFIER: $(BUNDLE_ID)
+        COMBINE_HIDPI_IMAGES: "YES"
+        ENABLE_PREVIEWS: "YES"
+    info:
+      path: Termio/Info.plist
+      properties:
+        CFBundleName: $(APP_NAME)
+        CFBundleDisplayName: $(APP_NAME)
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        LSApplicationCategoryType: public.app-category.developer-tools
+        LSMinimumSystemVersion: $(MACOSX_DEPLOYMENT_TARGET)
+        NSHumanReadableCopyright: © Christian Curi
+        TermioAPIBaseURL: $(TERMIO_API_BASE_URL)
+        # Sparkle 2 (docs/design.md › Updates): appcast on the repo's latest GitHub release,
+        # automatic checks on, hourly. The first check ~30 s after launch is Updater's.
+        SUFeedURL: https://github.com/$(APP_REPO)/releases/latest/download/appcast.xml
+        SUPublicEDKey: $(SPARKLE_PUBLIC_KEY)
+        SUEnableAutomaticChecks: true
+        SUScheduledCheckInterval: 3600
+        # The Debug API runs on 127.0.0.1 over plain HTTP.
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
+    entitlements:
+      path: Termio/Termio.entitlements
+      properties:
+        # Not sandboxed: Developer ID distribution, spawns /usr/bin/ssh and ssh-agent, and
+        # Sparkle replaces the bundle in place. Hardened runtime stays on.
+        com.apple.security.app-sandbox: false
+
+  # Helpers: plain tools with no dependencies; the sources stay in TermioKit (tested there).
+  termio-askpass:
+    type: tool
+    platform: macOS
+    sources:
+      - path: Packages/TermioKit/Sources/termio-askpass
+    settings:
+      base:
+        PRODUCT_NAME: termio-askpass
+        SKIP_INSTALL: "YES"
+  termio-pty:
+    type: tool
+    platform: macOS
+    sources:
+      - path: Packages/TermioKit/Sources/termio-pty
+    settings:
+      base:
+        PRODUCT_NAME: termio-pty
+        SKIP_INSTALL: "YES"
+
+  # App-side logic tests (Swift Testing). Hostless: compiles `Termio/Logic` directly, so the app
+  # never launches during `make test`.
+  TermioLogicTests:
+    type: bundle.unit-test
+    platform: macOS
+    sources:
+      - path: Termio/Logic
+      - path: TermioTests
+    dependencies:
+      - package: TermioKit
+        product: TermioCore
+      - package: TermioKit
+        product: SSHTransport
+      - package: TermioKit
+        product: SFTPKit
+      - package: TermioKit
+        product: APIKit
+      - package: TermioKit
+        product: SyncKit
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(BUNDLE_ID).logic-tests
+        GENERATE_INFOPLIST_FILE: "YES"
+
+schemes:
+  TermioLogicTests:
+    build:
+      targets:
+        TermioLogicTests: [test]
+    test:
+      targets:
+        - TermioLogicTests
+  Termio:
+    build:
+      targets:
+        Termio: all
+    run:
+      config: Debug
+    archive:
+      config: Release
