@@ -1,0 +1,110 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+
+@custom-variant dark (&:is(.dark *));
+
+/* Tokens follow docs/design.md (same palette as the macOS app). Dark only in v1. */
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--surface);
+  --color-card-foreground: var(--foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--selected);
+  --color-secondary-foreground: var(--foreground);
+  --color-muted: var(--surface);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--selected);
+  --color-accent-foreground: var(--foreground);
+  --color-destructive: var(--destructive);
+  --color-success: var(--success);
+  --color-warning: var(--warning);
+  --color-border: var(--border);
+  --color-input: var(--border);
+  --color-ring: var(--ring);
+  --color-raised: var(--raised);
+  --color-tile: var(--tile);
+  --color-avatar: var(--avatar);
+  --color-sidebar: var(--sidebar);
+  --color-sidebar-foreground: var(--sidebar-foreground);
+  --color-sidebar-muted: var(--sidebar-muted);
+  --color-sidebar-selected: var(--sidebar-selected);
+  --color-sidebar-hover: var(--sidebar-hover);
+  --color-sidebar-border: var(--sidebar-border);
+
+  --font-sans: system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-mono: ui-monospace, "SF Mono", Menlo, monospace;
+
+  --radius-sm: 6px;
+  --radius-md: 8px;
+  --radius-lg: 10px;
+  --radius-xl: 12px;
+}
+
+:root,
+.dark {
+  --background: #1b1c2c;
+  --chrome: #141825;
+  --surface: #222635;
+  --selected: #36394b;
+  --popover: #222635;
+  --border: #2e3244;
+  --foreground: #eef0f6;
+  --muted-foreground: #898e9d;
+  --primary: #1c86f6;
+  --primary-foreground: #ffffff;
+  --ring: rgb(28 134 246 / 0.5);
+  --success: #3dd68c;
+  --warning: #fbbf24;
+  --destructive: #ff6369;
+  --raised: #2c2f40;
+  --tile: #0b4a72;
+  --avatar: #5b5bc8;
+  /* The portal sidebar stays dark in both themes. */
+  --sidebar: #1f2331;
+  --sidebar-foreground: #f4f6f9;
+  --sidebar-muted: #8a8fa0;
+  --sidebar-selected: #2b3040;
+  --sidebar-hover: #353a4a;
+  --sidebar-border: #343846;
+  color-scheme: dark;
+}
+
+/* Signed-in portal: light content next to the dark sidebar. Set on <html>
+   by the portal shell, so dialogs and menus (portalled to <body>) match. */
+.theme-light {
+  --background: #e8edef;
+  --surface: #f5f7f9;
+  --selected: #e1e7ea;
+  --popover: #fdfdfd;
+  --border: #d3dadc;
+  --foreground: #11131c;
+  --muted-foreground: #677174;
+  --primary: #1a7fe8;
+  --ring: rgb(26 127 232 / 0.45);
+  --success: #138a4c;
+  --warning: #b7791f;
+  --destructive: #d93848;
+  --raised: #fdfdfd;
+  color-scheme: light;
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+  }
+  html {
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+  body {
+    @apply bg-background text-foreground font-sans text-sm;
+  }
+  button:not(:disabled),
+  [role="button"]:not(:disabled) {
+    cursor: pointer;
+  }
+}

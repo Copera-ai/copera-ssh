@@ -1,0 +1,46 @@
+{
+  "name": "@termio/web",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "start": "vite preview",
+    "build": "tsc && vite build",
+    "clean": "rm -rf node_modules build dist",
+    "type-check": "tsc --noEmit",
+    "test": "vitest --watch false"
+  },
+  "dependencies": {
+    "@hookform/resolvers": "catalog:ui",
+    "@tanstack/react-query": "catalog:react",
+    "@termio/common": "workspace:*",
+    "axios": "catalog:utils",
+    "class-variance-authority": "catalog:ui",
+    "clsx": "catalog:ui",
+    "date-fns": "catalog:utils",
+    "lucide-react": "catalog:ui",
+    "radix-ui": "catalog:ui",
+    "react": "catalog:react",
+    "react-dom": "catalog:react",
+    "react-hook-form": "catalog:ui",
+    "react-query-kit": "catalog:react",
+    "react-router": "catalog:react",
+    "sonner": "catalog:ui",
+    "tailwind-merge": "catalog:ui",
+    "zod": "catalog:utils",
+    "zustand": "catalog:react"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "catalog:ui",
+    "@types/node": "catalog:devDeps",
+    "@types/react": "catalog:react",
+    "@types/react-dom": "catalog:react",
+    "@vitejs/plugin-react": "catalog:react",
+    "tailwindcss": "catalog:ui",
+    "tw-animate-css": "catalog:ui",
+    "typescript": "catalog:devDeps",
+    "vite": "catalog:devDeps",
+    "vitest": "catalog:devDeps"
+  }
+}
