@@ -1,8 +1,18 @@
-# Termio — End-to-End Encryption Spec (v1)
+# Copera SSH — End-to-End Encryption Spec (v1, revision 2)
 
-Status: normative. `VaultCrypto` (macOS) implements it and generates the vectors in
-`docs/vectors/`. Derived from the FileBase Drive spec (§2 conventions and §5 device flows reused
-unchanged except for the `termio/v1/` prefix); differences are listed in §13.
+Status: normative. This file and [`docs/E2E-vaults.md`](E2E-vaults.md) (§6–§9) are one
+specification; see the document map below. `VaultCrypto` (macOS) implements it and generates the vectors in
+`docs/vectors/`. The server is Copera's API (closed source); its client contract is
+`docs/api.md` + `docs/api-sharing.md`. Derived from the FileBase Drive spec (§2 conventions and
+§5 device flows reused unchanged except for the `termio/v1/` prefix); differences are in §13.
+
+**Revision 2** (2026-12) moves v1 from the standalone Termio server to Copera: sign-in is Copera
+SSO, the account is a Copera workspace member, vaults are shared with people and teams of the
+workspace, a `manager` role can grant and rotate, and pins are trust-on-first-use by default
+with the v1 security-code exchange kept as an optional "Verify". No primitive, context or blob
+format changes. One label is added (`pin-tofu`, §7.5) with its own vector file; the eleven v1
+vector files are byte-identical. Protocol labels keep the `termio/v1/` prefix (Termio is the
+project's code name) and never change.
 
 Primitives (no third-party crypto): **AES-256-GCM**, **HKDF-SHA256**, **SHA-256**, **P-256 ECDH**.
 HMAC-SHA256 is used only inside HKDF. macOS: CryptoKit. A future client (WebCrypto, Kotlin, C#)
@@ -10,37 +20,59 @@ must be implementable from this document and the vectors alone.
 
 The words MUST, MUST NOT and SHOULD are normative.
 
+## Document map
+
+Section numbers are global across two files, so a reference like "§7.5" means the same section
+wherever it appears (including inside the test vectors):
+
+| Sections | File |
+|---|---|
+| §1–§5 (threat model, conventions, key hierarchy, account setup, devices), §10–§13 | `docs/E2E.md` (this file) |
+| §6 Vaults, §7 Pins and verification, §8 Items, §9 Rotation and membership changes | [`docs/E2E-vaults.md`](E2E-vaults.md) |
+
+Both files are normative and form one specification.
+
 ## 1. Threat model
 
-Protected against: anyone who reads our MongoDB, backups or logs (including us), and an active
-server that tampers with, swaps or forges stored bytes or the keys it hands out. The web portal
-and the server never receive MK, VK, an identity private key or item plaintext.
+Protected against: anyone who reads the server's database, backups or logs (including Copera),
+and a server that tampers with, swaps or forges stored bytes. Copera's web app and API never
+receive MK, VK, an identity private key or item plaintext; there is no web client for vaults.
 
 | Server can see | Server cannot see |
 |---|---|
-| User, device, vault, item and invitation ids; emails and display names; **vault names** (§6.1); vault kind; who is a member of which vault and with which role; identity and device public keys; device names, platforms, IPs; `keyVersion`, `rev`, `seq`, timestamps; item count per vault; blob sizes (plaintext padded to 64 B, §8.3); tombstones; how often and when each item changes; pairing and invitation state | Item kinds, host addresses, labels, usernames, passwords, private keys, passphrases, known-host entries, group names and the group tree, tags, startup commands; any of MK, VK, recovery key, identity private keys |
+| Workspace, member, team, device, vault, item, verification and pairing ids; member names and emails; **vault names** (§6.1); vault kind; access principals (which person or team has which role on which vault); member state (`pending` / `active`) and role; pin kind (`verified` / `tofu`); identity and device public keys; device names, platforms, IPs; `keyVersion`, `rev`, `seq`, timestamps; item count and total blob bytes per vault; blob sizes (plaintext padded to 64 B, §8.3); tombstones; how often and when each item changes; pairing and verification state | Item kinds, host addresses, labels, usernames, passwords, private keys, passphrases, known-host entries, group names and the group tree, tags, startup commands; any of MK, VK, recovery key, identity private keys |
 
 Guarantees:
-- Confidentiality of every item, and of every key above.
+- Confidentiality of every item, and of every key above, against a **passive** server
+  compromise (database, backups, logs), whatever the pin kinds.
 - Integrity of each item blob: it cannot be modified, moved to another item id or moved to another
   vault without failing authentication (vault and item id are in the AAD). Presenting it under
   another `keyVersion` fails because each version has an independent random VK; `keyVersion` itself
   is not in the AAD.
-- A client only accepts a vault key that was sealed by an identity it verified: its own, or the
-  vault owner's after the security-code comparison (§7). The server cannot inject a key it knows.
-- After a member is removed, nothing written later is readable by them (§9).
+- A client only accepts a vault key sealed by an identity it pinned: its own, or that of the
+  granting owner or manager (§6.2), pinned on first use or after the security-code comparison
+  (§7). The server cannot inject a key into a vault once both sides of a grant hold pins.
+- After a member is removed, the server stops serving them ciphertext at once and nothing written
+  after the next rotation is readable by them (§9).
+
+**Membership is asserted by Copera.** Who belongs to the workspace and to each team is decided by
+the server, and granting to `pending` members is automatic (§6.6). With `tofu` pins, an
+**actively malicious** server could therefore add a member to a vault (who is then granted VK by
+an owner's or manager's app) or substitute an identity key the first time a client pins it.
+A `verified` pin (§7) restores the v1 guarantee for that pair: a key substitution between two
+people who compared the security code is detected, as in v1. The UI shows each member as
+Verified or Unverified.
 
 Non-goals (state them in the README security section and the UI copy named below):
 - **Availability and freshness.** The server can hide, delete or roll back any item to an older
-  version, drop tombstones, withhold a rotation from a device that has never seen it (§9.4), or
-  refuse service.
+  version, drop tombstones, withhold a rotation from a device that has never seen it (§9.4), delay
+  grants, or refuse service.
 - **Revoked devices that kept MK** can still open every grant made to the account's identity key,
   including future ones, if they obtain the ciphertext (§5.6). v1 has no MK or identity key rotation.
 - **Compromised endpoints** (malware on the Mac, a malicious build).
-- **Membership integrity rests on the security code.** Members who skip or fake the comparison get
-  no protection against a server that substitutes keys.
+- **An actively malicious server against unverified pairs** (above).
 - **Removed members** keep everything they decrypted before removal.
-- **Roles** (`viewer` / `editor`) are enforced only by the server; every member holds VK.
+- **Roles** (`viewer` / `editor` / `manager`) are enforced only by the server; every member holds VK.
 
 ## 2. Conventions (normative)
 
@@ -51,11 +83,13 @@ Non-goals (state them in the README security section and the UI copy named below
   CryptoKit `salt: Data()`, WebCrypto `new Uint8Array(0)`).
 - **Integers.** `u32be(n)` = 4-byte unsigned big-endian. `keyVersion` is always encoded this way
   in crypto inputs; valid range 1 … 2³¹−1.
-- **Ids as context.** Users, devices, vaults, invitations and pairing requests use MongoDB
-  ObjectIds: JSON carries 24 lowercase hex chars, crypto contexts use the **12 raw bytes**.
-  Item ids are **16 random bytes**, JSON carries them as 22 base64url chars, contexts use the
-  16 raw bytes (§8.1). A decoder MUST reject ids of another length or non-canonical encoding
-  (uppercase hex in an ObjectId is non-canonical).
+- **Ids as context.** Users, devices, vaults, teams, verifications and pairing requests use
+  MongoDB ObjectIds: JSON carries 24 lowercase hex chars, crypto contexts use the **12 raw bytes**.
+  **`userId` is the Copera workspace member id**: one per person per workspace, so the same person
+  in two workspaces is two unrelated users with separate keys. Item ids are **16 random bytes**,
+  JSON carries them as 22 base64url chars, contexts use the 16 raw bytes (§8.1). A decoder MUST
+  reject ids of another length or non-canonical encoding (uppercase hex in an ObjectId is
+  non-canonical).
 - **Binary in JSON** is **base64url without padding**, canonical (no `=`, URL alphabet only,
   unused trailing bits zero; re-encoding must reproduce the input). Exception: OpenSSH text
   formats inside item JSON keep their own encodings (§8.2).
@@ -73,24 +107,25 @@ Non-goals (state them in the README security section and the UI copy named below
 - **JSON plaintexts** are parsed, never compared as bytes.
 - **Error codes** (shared by implementations and vectors): `invalid-input`, `unsupported-format`,
   `authentication`, `checksum`, `commitment`, `padding`, `untrusted-granter`, `stale-key-version`.
+  These are crypto outcomes, distinct from the API's HTTP error `code`s (`docs/api.md`).
 - **Order of checks and which code wins.** Inputs are validated before any cryptography, so a
   malformed id, a non-canonical encoding, a public key of the wrong length or off the curve, a private
-  scalar outside `1 … n−1`, or a `keyVersion` out of range is `invalid-input` in **every** operation
-  (including vault-grant and pin opens). Then a sealed value: wrong length → `invalid-input`, format
-  byte → `unsupported-format`, GCM failure → `authentication`. After a successful open: bad padding →
-  `padding`; plaintext that is not the expected shape (JSON that does not parse, an object without
-  `kind`, a pin that is not a valid point) → `invalid-input`. Writers reject item JSON longer than
-  65,532 bytes with `padding`.
+  scalar outside `1 … n−1`, a `keyVersion` out of range, or an unknown pin kind is `invalid-input`
+  in **every** operation (including vault-grant and pin opens). Then a sealed value: wrong length →
+  `invalid-input`, format byte → `unsupported-format`, GCM failure → `authentication`. After a
+  successful open: bad padding → `padding`; plaintext that is not the expected shape (JSON that does
+  not parse, an object without `kind`, a pin that is not a valid point) → `invalid-input`. Writers
+  reject item JSON longer than 65,532 bytes with `padding`.
 
 ## 3. Key hierarchy
 
 ```
 Recovery key rk (240-bit) ──HKDF "recovery-kek"──► recoveryKEK ──seals──► MK
 Device key (P-256, Secure Enclave) ◄──device grant (ECDH)── MK                one grant per device
-MK (256-bit, one per account)
- ├─HKDF "wrap"         → wrapKey: seals the identity private key and the member pins
+MK (256-bit, one per workspace membership)
+ ├─HKDF "wrap"         → wrapKey: seals the identity private key and the pins
  └─HKDF "owner-proof"  → ownerProof (X-Key-Proof); the server stores SHA-256(ownerProof)
-Identity key IK (P-256, one per account; public on the server, private sealed under wrapKey)
+Identity key IK (P-256, one per membership; public on the server, private sealed under wrapKey)
  ◄──vault grant (ECDH ephemeral + static, authenticated by the granter's IK)── VK
 Vault key VK (256-bit random, one per vault and keyVersion)
  └─HKDF "item"         → itemKey: seals every item of that vault at that keyVersion
@@ -116,6 +151,7 @@ Vault key VK (256-bit random, one per vault and keyVersion)
 | `identity-private` | wrapKey | userId (12) | IK scalar `d` (32) | 61 |
 | `vault-grant` | vault grantKey | vaultId (12) ‖ userId (12) ‖ u32be(keyVersion) | VK (32) | 61 |
 | `pin` | wrapKey of the pinning user | vaultId (12) ‖ subjectUserId (12) | subject's IK public key (65) | 94 |
+| `pin-tofu` (rev 2) | wrapKey of the pinning user | vaultId (12) ‖ subjectUserId (12) | subject's IK public key (65) | 94 |
 | `item` | itemKey | vaultId (12) ‖ itemId (16) | padded item (§8.3) | 93 + 64k |
 
 ### 3.3 Hash labels
@@ -125,18 +161,22 @@ Vault key VK (256-bit random, one per vault and keyVersion)
 | `recovery-check` | rk | recovery key checksum (§4.2) |
 | `pair-commit` | devicePub ‖ nD | pairing commitment (§5.3) |
 | `sas` | requestId ‖ devicePub ‖ E_pub ‖ nD | pairing SAS (§5.3) |
-| `invite-commit` | inviteId ‖ vaultId ‖ IK_i_pub ‖ nI | invitation commitment (§7) |
-| `member-code` | inviteId ‖ vaultId ‖ IK_o_pub ‖ IK_i_pub ‖ nO ‖ nI | security code (§7) |
+| `invite-commit` | inviteId ‖ vaultId ‖ IK_i_pub ‖ nI | verification commitment (§7.1) |
+| `member-code` | inviteId ‖ vaultId ‖ IK_o_pub ‖ IK_i_pub ‖ nO ‖ nI | security code (§7.1) |
 
-All of them are `SHA-256(L(label) ‖ input)`.
+All of them are `SHA-256(L(label) ‖ input)`. In revision 2, `inviteId` is the verification id.
 
 ## 4. Account setup (first device)
 
 ### 4.1 Sign-in derives no keys
 
-Email + password authenticate the account; keys come only from devices and the recovery key. A
-stolen password or JWT cannot read a vault. Setup runs once per account, on the first macOS
-device after its first sign-in (the device already has a server `deviceId`).
+Copera SSO (OAuth 2.1 authorization code + PKCE, `docs/api.md`) authenticates the workspace
+member; keys come only from devices and the recovery key. A stolen access or refresh token cannot
+read a vault. Keys belong to the **workspace membership**: MK, recovery key, identity key and
+devices are per `userId` (§2). After sign-in, `GET /session` tells the app whether the member has
+a key bundle (`hasKeys`) and the app binds its device (`POST /devices`, §5.5):
+- no bundle → first-device setup below, once per membership;
+- a bundle → "Approve from another device" (pairing, §5.3) or "Use recovery key" (§5.4).
 
 ### 4.2 Recovery key
 
@@ -160,16 +200,17 @@ device after its first sign-in (the device already has a server `deviceId`).
 4. Show rk; the user MUST re-type 4 randomly chosen groups before continuing.
 5. `PUT /keys/bundle` with `X-Key-Proof: b64url(ownerProof)` and the key bundle (§12.1). The
    server accepts the proof unchecked only on this first call (no hash stored yet) and stores the
-   hash; it answers `409` if a bundle exists.
+   hash; it answers `409 KEYS_EXIST` if a bundle exists.
 6. Create the personal vault (§6.3).
 
 ### 4.4 X-Key-Proof
 
-Every endpoint that changes key material or vault membership crypto (marked ✱ in §12) requires
-`X-Key-Proof: b64url(ownerProof)`; the server compares `SHA-256` of it with `ownerProofHash` in
-constant time. This stops a stolen JWT from replacing the recovery wrap, adding device grants,
-creating vaults, granting or rotating. It is a bearer value the server itself sees, so it is
-**no** protection against the server.
+Every endpoint that changes key material, vault access or vault membership crypto (marked ✱ in
+`docs/api.md` and `docs/api-sharing.md`) requires `X-Key-Proof: b64url(ownerProof)`; the server compares `SHA-256` of it
+with `ownerProofHash` in constant time. This stops a stolen access token from replacing the
+recovery wrap, adding device grants, creating vaults, adding people, granting, pinning or
+rotating. It is a bearer value the server itself sees, so it is **no** protection against the
+server.
 
 ### 4.5 Verifying a freshly unwrapped MK
 
@@ -179,7 +220,8 @@ After opening a device grant or the recovery wrap, a device MUST:
    derived from `d` equals `identityPublicKey` in the bundle.
 
 Either failure means "keys do not belong to this account" (error code `authentication`): discard
-MK, show an error, do not store anything. The authenticity of MK itself comes from the SAS (§5.3) or the recovery key.
+MK, show an error, do not store anything. The authenticity of MK itself comes from the SAS (§5.3)
+or the recovery key.
 
 ## 5. Devices
 
@@ -189,11 +231,12 @@ MK, show an error, do not store anything. The authenticity of MK itself comes fr
 |---|---|
 | Device private key | Secure Enclave `SecureEnclave.P256.KeyAgreement` key created with `kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly` + `.privateKeyUsage`; its `dataRepresentation` in the keychain. Software fallback on Macs without SE: `P256.KeyAgreement.PrivateKey`, raw scalar in the keychain with the same accessibility |
 | MK | Keychain generic password, `kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`, `kSecAttrSynchronizable = false` |
+| OAuth access and refresh tokens | Keychain generic password, same accessibility. They authenticate only; they never unlock a key |
 | IK private, VKs, item plaintext | Memory only. Re-derived from the cached sealed values after launch |
 | Local cache (GRDB) | Sealed blobs, sealed grants and pins, ids, revs, cursors, outbox entries (sealed) — never plaintext |
 
-Plaintext credentials MUST NOT be written to disk by the app; how they reach `ssh` is defined in
-`docs/plan.md` §4.2 and is outside this spec.
+Plaintext credentials MUST NOT be written to disk by the app. They reach the SSH session in
+memory, inside the app's own SSH client (`docs/transport.md`); that path is outside this spec.
 
 ### 5.2 Device grant
 
@@ -209,7 +252,7 @@ D's inputs before the server or A sees `E_pub`.
 
 1. D creates its device key and `nD` (32 random bytes).
    `POST /keys/pairing {devicePublicKey, commitment = SHA-256(L("pair-commit") ‖ devicePub ‖ nD)}`.
-   The server emits SSE `event: pairing` to the user's other devices.
+   The server emits SSE `event: pairing` to the member's other devices.
 2. A (holds MK) creates ephemeral `E`; `POST /keys/pairing/:id/respond {approverPublicKey: E_pub}`.
 3. D, after seeing `E_pub`, `POST /keys/pairing/:id/reveal {nonce: nD}`. Server and A verify the
    commitment (`commitment` error on mismatch; A aborts).
@@ -220,7 +263,7 @@ D's inputs before the server or A sees `E_pub`.
    `ECDH(devicePriv, E_pub)` using the `E_pub` it **kept locally at step 3** (never re-read from
    the server), then runs §4.5.
 
-Requests expire after 10 min; at most 5 per account per hour; deny or expiry leaves no grant. A
+Requests expire after 10 min; at most 5 per member per hour; deny or expiry leaves no grant. A
 request is single-shot: after a reveal, a retry starts a new request with a new `nD`.
 
 ### 5.4 Recovery-key path
@@ -229,287 +272,30 @@ request is single-shot: after a reveal, a retry starts a new request with a new 
 itself (`PUT /keys/device` ✱). Rotating the recovery key (`PUT /keys/recovery` ✱) needs MK; the old
 key stops working (the server keeps only the new wrap).
 
-### 5.5 Sign-out
+### 5.5 Devices and OAuth grants; sign-out
 
-Sign-out deletes MK and the device key from the keychain, clears in-memory keys and plaintext, and
-deletes the GRDB cache (warn first if the outbox is not empty). The server deletes the device and
-its grant. Signing in again on that Mac is a new device (pairing or recovery key).
+Each device is bound to exactly one OAuth grant (one sign-in: a refresh-token family) at a time.
+`POST /devices` binds the calling grant to a device: a new one, or the device whose `deviceId` the
+app kept from an earlier sign-in on this Mac when that device's old grant is dead.
+
+- **Session ended** (the app was revoked in Copera, the refresh token expired or was rejected):
+  the app is signed out but keeps MK, the device key and the cache. Signing in again on the same
+  Mac re-binds the same device; it needs no pairing and no recovery key.
+- **Sign-out** (the user's action): `DELETE /devices/current` deletes the device and its device
+  grant and revokes its OAuth grant; the app then deletes MK and the device key from the keychain,
+  clears in-memory keys and plaintext, and deletes the GRDB cache (warn first if the outbox is not
+  empty). Signing in again on that Mac is a new device (pairing or recovery key).
+- Signing in as a **different `userId`** (another workspace or person) on the same Mac wipes the
+  previous member's local keys and cache first, as on sign-out.
 
 ### 5.6 Revocation and its limit
 
-`DELETE /devices/:id` deletes the device, its grant and its sessions. A revoked device that copied
-MK can still derive wrapKey, open the identity private key and therefore open every vault grant to
-this account, including future ones, if it ever gets the ciphertext (server breach or collusion).
-UI copy on revoke: "This device can no longer sign in. If it may have been compromised, anything
-it could read should be treated as exposed." v1 has no MK/IK rotation (§13, open question).
-
-## 6. Vaults
-
-### 6.1 What the server stores
-
-Per vault: `id`, `name` (**plaintext**, see §13), `kind` (`personal` | `shared`), `ownerId`,
-`keyVersion`, `changeSeq`, `rotationPending`, timestamps. Per member: `userId`, `role`
-(`owner` | `editor` | `viewer`), the current `grant`, `ownerPin`, `memberPin`. Exactly one member
-is `owner`; only the owner grants, rotates, invites, changes roles and removes members in v1.
-
-### 6.2 Vault grant (authenticated)
-
-Granter `g` (the owner) gives `VK` at `keyVersion` to member `m` (possibly `g` itself):
-
-```
-E                = fresh ephemeral P-256 key (never reused)
-ikm              = ECDH(E, IK_m_pub) ‖ ECDH(IK_g_priv, IK_m_pub)          64 bytes
-grantKey         = HKDF(ikm, "vault-grant", salt = E_pub ‖ IK_g_pub ‖ IK_m_pub)
-wrap             = seal(grantKey, "vault-grant", vaultId ‖ userId_m ‖ u32be(keyVersion), VK)
-grant            = {userId: m, keyVersion, granterId: g, ephemeralPublicKey: E_pub, wrap}
-```
-
-Member `m` opens it with `ikm = ECDH(IK_m_priv, E_pub) ‖ ECDH(IK_m_priv, IK_g_pub)`, where
-`IK_g_pub` is **not** taken from the server but from its trust anchor:
-- `g == m` (own vault): its own IK.
-- otherwise: the key in its `ownerPin` for this vault (§7.5). `untrusted-granter` when there is no
-  pin, the pin does not open or is malformed, `grant.granterId` is not the vault owner, or the grant
-  fails to authenticate with the pinned key; the vault is shown as "Waiting for verification" and is
-  not used. A failing **self**-grant (`g == m`) is `authentication`; a grant opened as a self-grant whose
-  `granterId` is not the member is not a self-grant and is `untrusted-granter`. The bare seal primitive always
-  reports `authentication`; `untrusted-granter` is produced by the trust-anchor layer.
-
-Only a holder of `IK_g_priv` (or `IK_m_priv`) can build a grant that opens, so the server cannot
-substitute a VK it knows. The context binds vault, member and version, so a grant cannot be
-replayed to another vault, member or `keyVersion` label.
-
-### 6.3 Creating a vault
-
-1. Client generates the vault id as a standard ObjectId (§13), VK (32 random bytes),
-   `keyVersion = 1`, and its self-grant (§6.2 with `g = m = self`).
-2. `POST /vaults` ✱ `{id, name, kind, grant}`. The server checks `grant.userId == caller`,
-   `grant.granterId == caller`, `grant.keyVersion == 1`, the id is unused, and that the caller
-   has no other `personal` vault when `kind = personal`.
-
-A personal vault is a vault with a single member that cannot be shared (no invitations).
-Deleting a vault (`DELETE /vaults/:id` ✱, owner only) deletes its members, grants and items.
-
-### 6.4 Opening vaults on a device
-
-On each sync the client fetches its vaults with its own member record. For each: resolve the
-trust anchor, open the grant, derive `itemKey`, and record `localMaxKeyVersion[vaultId] =
-max(previous, grant.keyVersion)` (persisted in the cache). A grant with
-`keyVersion < localMaxKeyVersion` → `stale-key-version`: do not use it, show "This vault's key
-was rolled back by the server" and do not write to the vault.
-
-## 7. Adding a member
-
-The invitation runs a commit-then-reveal exchange so a 6-digit code is enough (§13). Invitee `i`
-must already have a key bundle. Owner `o`.
-
-| Step | Who | Call | Server state |
-|---|---|---|---|
-| 1 | o | `POST /vaults/:id/invites {email, role}` | `pending` |
-| 2 | i | creates `nI` (32 random B), `POST /invites/:id/accept {commitment}` | `accepted`; server attaches `inviteePublicKey` = i's `identityPublicKey` |
-| 3 | o | creates `nO` (32 random B), `POST /invites/:id/respond {nonce: nO}` | `responded` |
-| 4 | i | after seeing `nO`: `POST /invites/:id/reveal {nonce: nI}`; server verifies the commitment | `revealed` |
-| 5 | both | compute and show the code; the two people compare it out of band (call, in person) | — |
-| 6 | o | "Codes match" → `POST /vaults/:id/members/:userId/grant` ✱ `{inviteId, grant, memberPin}` | `completed`; member created |
-| | | The server completes only the round that is current when it handles the call, and binds `respond` and `reveal` to the round the caller read. The owner's app MUST re-fetch the invitation right before granting and abort if its round or nonces differ from what it used for the code. | |
-| 7 | i | "Codes match" → `PUT /vaults/:id/members/me/pin` ✱ `{ownerPin}` | member usable |
-
-### 7.1 Commitment and code
-
-```
-commitment = SHA-256(L("invite-commit") ‖ inviteId ‖ vaultId ‖ IK_i_pub ‖ nI)
-digest     = SHA-256(L("member-code") ‖ inviteId ‖ vaultId ‖ IK_o_pub ‖ IK_i_pub ‖ nO ‖ nI)
-code       = u32be(digest[0..4]) mod 10⁶, zero-padded to 6 digits, shown "482 913"
-```
-
-Ids are 12 raw bytes, keys 65 bytes, nonces 32 bytes. Order is by role (owner key first), so no
-sorting is needed.
-
-- The owner app verifies the commitment against `IK_i_pub` (from the invitation) and `nI` before
-  showing a code; mismatch → `commitment`, abort.
-- Each side uses **its own nonce from local memory**, never the server's echo of it.
-- The invitee uses `IK_o_pub` from the invitation; the owner uses its own IK.
-- The invitee reveals `nI` only after it has received `nO`, and accepts no second `nO` after
-  revealing.
-
-### 7.2 Single-shot rule
-
-A round is one attempt. "Start over" (either side, or app restart that lost a local nonce)
-calls `POST /invites/:id/restart`, which clears commitment and both nonces and returns the
-invitation to `pending`; the invitee must accept again with a fresh `nI`. The server MUST reject
-`respond` after `revealed`, a second `reveal`, and `accept` outside `pending`. Invitations
-expire 7 days after creation; a round in `accepted`/`responded`/`revealed` expires after 30 min
-(back to `pending`).
-
-### 7.3 Why 6 digits are enough here
-
-The server knows both identity keys in advance, so a static code over them alone would let it
-search offline for two substitute keys whose codes collide (a birthday search on the code length:
-2²⁰ work for a 40-bit code). With the exchange above, the value the owner sees is fixed by
-the server's commitment before the random `nO` exists, and the value the invitee sees depends on
-`nI`, which the server learns only after it has committed to what it sends the invitee. A
-substituting server therefore wins with probability 10⁻⁶ per attempt, and every failed attempt
-shows the users different codes. This is the same argument as the pairing SAS.
-
-### 7.4 UI copy (normative intent)
-
-Both apps show: "Compare this code with <name> over a call or in person. Only continue if it
-matches exactly." A mismatch button ("Codes don't match") on either side calls `restart` and
-explains that someone may be intercepting the invitation.
-
-### 7.5 Pins
-
-- `memberPin = seal(wrapKey_o, "pin", vaultId ‖ userId_i, IK_i_pub)` — the owner's verified copy
-  of the member's key. Before granting (invite or rotation), the owner MUST use the key from this
-  pin, never the server's current `identityPublicKey` for that user.
-- `ownerPin = seal(wrapKey_i, "pin", vaultId ‖ userId_o, IK_o_pub)` — the member's trust anchor
-  for §6.2. New devices of either user recover the pins from the server (they hold the same
-  wrapKey). The server can delete a pin but cannot forge one. A member whose pin is missing sees
-  the vault as "Waiting for verification". v1 has no in-place re-verification (inviting a current
-  member is `409 ALREADY_MEMBER`): the owner removes the member, which rotates the vault (§9), and
-  invites them again.
-- If a pinned key no longer equals the user's published `identityPublicKey`, the client shows
-  "<name>'s security key changed" and stops granting to them / accepting grants from them.
-
-## 8. Items
-
-### 8.1 Item ids
-
-16 random bytes, generated by the client (offline creation needs no server round trip),
-base64url in JSON (22 chars). Chosen over a UUID string because the context is the raw bytes
-either way and 128 random bits make collisions negligible. The server keys items by
-`(vaultId, id)` and answers `409` if a create (`baseRev: 0`) hits an existing id.
-
-### 8.2 Plaintext JSON (compact UTF-8, RFC 8259)
-
-Rules for every kind:
-- `kind` is required. Unknown `kind` values are **kept** in the cache, not shown, not modified,
-  and still re-sealed on rotation (§9). They are not errors.
-- Absent optional field = not set; `null` is read as absent; writers omit unset fields.
-- **Unknown fields MUST be preserved**: clients decode into a map, overwrite the fields they
-  edit, and re-encode the whole map. Conflict merge is per top-level field (`docs/plan.md` §4.6)
-  and includes unknown fields.
-- References (`parentId`, `keyId`, `jumpHostIds`) are item ids of the **same vault**.
-- Strings are free text unless stated; integers are JSON integers.
-
-**`host`**
-
-| Field | Type | Req | Notes |
-|---|---|---|---|
-| `kind` | `"host"` | yes | |
-| `address` | string | yes | hostname or IP literal |
-| `label` | string | no | display name; absent → `address` |
-| `comment` | string | no | |
-| `port` | int 1–65535 | no | absent → inherited from groups, else 22 |
-| `username` | string | no | absent → inherited |
-| `password` | string | no | absent → inherited |
-| `keyId` | item id | no | a `key` item; absent → inherited |
-| `startupCommand` | string | no | |
-| `parentId` | item id | no | a `group`; absent = vault root |
-| `tags` | [string] | no | |
-| `terminalTheme` | string | no | theme identifier |
-| `jumpHostIds` | [item id] | no | reserved: ordered `host` chain |
-| `agentForwarding` | bool | no | reserved |
-| `env` | [{`name`: string, `value`: string}] | no | reserved, ordered |
-
-**`group`**: `kind: "group"` (req), `name` string (req), `parentId` item id (opt; absent = root),
-`port`, `username`, `password`, `keyId` (opt; SSH defaults inherited by descendants, nearest
-group wins).
-
-**`key`**: `kind: "key"` (req), `label` string (req), `keyType` string (req; OpenSSH algorithm
-name: `ssh-ed25519`, `ecdsa-sha2-nistp256`, `ecdsa-sha2-nistp384`, `ecdsa-sha2-nistp521`,
-`ssh-rsa`, others preserved), `privateKey` string (req; OpenSSH private key text,
-`-----BEGIN OPENSSH PRIVATE KEY-----` …, possibly passphrase-protected), `publicKey` string (req;
-`authorized_keys` line), `passphrase` string (opt; saved passphrase).
-
-**`tagList`**: `kind: "tagList"` (req), `tags` [string] (req). At most one live `tagList` item per
-vault; it holds the vault's tag registry (tags that exist even with no host using them). Clients
-that do not know this kind keep it as an unknown kind (§8.2 rules).
-
-**`knownHost`**: `kind: "knownHost"` (req), `hostPattern` string (req; host name, IP or OpenSSH
-pattern, without port), `port` int (req, 22 by default), `keyType` string (req; e.g.
-`ssh-ed25519`), `publicKey` string (req; the key blob in standard base64 as in `known_hosts`),
-`addedAt` string (req; RFC 3339 UTC, e.g. `2026-12-13T10:00:00Z`).
-
-### 8.3 Padding
-
-```
-padded = u32be(len(json)) ‖ json ‖ 0x00 × p      p = smallest ≥ 0 with (4 + len + p) mod 64 = 0
-```
-
-A reader MUST check `4 + len ≤ len(padded)`, `len(padded) mod 64 = 0`, and that every padding
-byte is `0x00`; otherwise `padding`. Maximum `len(padded)` = 65,536 (so `len(json)` ≤ 65,532).
-A length prefix is used instead of trailing whitespace so that the content boundary is explicit
-and padding can be verified, not skipped by a lenient JSON parser.
-
-Worked example: a 100-byte JSON → `4 + 100 = 104` → 24 zero bytes → 128-byte padded plaintext →
-157-byte blob.
-
-### 8.4 Sealing
-
-`blob = seal(itemKey(VK at keyVersion), "item", vaultId ‖ itemId, padded)`. The envelope stores
-`keyVersion` next to the blob (it is not inside). A reader selects VK by `keyVersion`; a lie
-fails authentication. A reader MUST treat a live item whose `keyVersion` is lower than
-`max(vault's current keyVersion, localMaxKeyVersion)` as invalid (`stale-key-version`) — the local
-maximum matters because a rolled-back server may also report an old vault `keyVersion`: rotation re-seals every live item
-(§9), so such a blob can only come from a removed member or a rolled-back server. Writers MUST
-seal only under `localMaxKeyVersion`.
-
-An item whose `keyVersion` is **higher** than the grant the client holds means a rotation the client
-has not caught up with: it MUST re-fetch its member record and open the new grant (§6.4) before
-applying that change, and MUST NOT advance the vault's sync cursor past an item it cannot open. If
-the server still offers only the older grant, the vault is shown as "Waiting for new key" and is
-read-only until a matching grant arrives. While waiting, the client keeps showing the plaintext it had
-already accepted and cached before it learned of the newer version (read-only, marked stale); the
-`stale-key-version` rule applies to item versions **received** after that point, so a rotation in
-progress never makes a vault look empty.
-
-Deleting an item writes a tombstone: `deleted: true`, `blob: null`; the server discards the
-ciphertext.
-
-## 9. Rotation on member removal
-
-### 9.1 Trigger
-
-The owner removes a member, or a member leaves (`DELETE /vaults/:id/members/me`, which sets
-`rotationPending = true`; the owner's app rotates on its next sync and shows "Rotating keys…").
-Until the rotation lands, a member who left can still read new writes if the server leaks them;
-the owner app SHOULD rotate immediately.
-
-### 9.2 Owner steps
-
-1. Sync the vault to its current `changeSeq`.
-2. `VK' = 32 random bytes`, `kv' = keyVersion + 1`.
-3. For every live item: open the blob, re-seal the **same padded plaintext bytes** under
-   `itemKey(VK')` with a new nonce (no re-parsing, so unknown kinds and fields survive).
-4. For every remaining member (including the owner): a new grant at `kv'` to the key in the
-   owner's `memberPin` (own IK for itself).
-5. `POST /vaults/:id/rotate` ✱ `{fromKeyVersion, keyVersion: kv', removeUserIds, grants, items:
-   [{id, baseRev, blob}]}`.
-
-The server applies it in one transaction only if `fromKeyVersion` is current, `kv' =
-fromKeyVersion + 1`, `grants` cover exactly the remaining members, `items` cover exactly the live
-items, and every `baseRev` matches; otherwise `409` and the owner retries from step 1. It bumps
-`rev` and `seq` of every re-sealed item, keeps tombstones (no blob), removes the members,
-replaces grants, sets `keyVersion = kv'`, clears `rotationPending`, and emits SSE to members.
-
-### 9.3 Other clients (mid-edit or offline outbox)
-
-A write sealed under the old version gets `409 KEY_VERSION_MISMATCH {keyVersion}`. The client:
-fetches its new grant and opens it (§6.2, §6.4), pulls changes (every item has a new `rev`),
-rebases each pending edit onto the fetched plaintext with the usual per-field merge, re-seals
-under the new `itemKey`, and retries with the new `baseRev`. Outbox entries for a vault the user
-was removed from (`403`/`404`) are kept and shown: "You no longer have access to <vault>. N
-unsynced changes" with "Copy to another vault" (§10) or "Discard".
-
-### 9.4 Limits and UI copy
-
-The removed person keeps everything they downloaded before removal. Remove-member dialog
-(normative intent): "<name> will lose access to new changes. They may have kept copies of
-passwords and keys they could already see — rotate those credentials on your servers."
-
-A device that never saw the rotation can be served the old grant by a malicious server; the
-item rule in §8.4 and `localMaxKeyVersion` limit the damage on devices that have seen it, but a
-brand-new device with an empty cache cannot detect a full rollback (non-goal, §1).
+`DELETE /devices/:id` deletes the device and its device grant and revokes its OAuth grant. A
+revoked device that copied MK can still derive wrapKey, open the identity private key and
+therefore open every vault grant to this member, including future ones, if it ever gets the
+ciphertext (server breach or collusion). UI copy on revoke: "This device can no longer sign in. If
+it may have been compromised, anything it could read should be treated as exposed." v1 has no
+MK/IK rotation (§13).
 
 ## 10. Moving and copying items between vaults
 
@@ -535,96 +321,80 @@ The server MUST check, and never parse a blob:
   61 B; pins 94 B; `ownerProofHash` 32 B; nonces 32 B; commitments 32 B.
 - Every sealed value starts with `0x01`. Item blob: `93 ≤ len ≤ 65,565` and
   `(len − 29) mod 64 = 0`.
-- Caller is a member of the vault; writes need `editor` or `owner`; invite, grant, role change,
-  removal, rotation and delete need `owner`; pin of `me` only.
+- The caller's OAuth token is for the SSH resource with scope `access_ssh`, and the caller is an
+  active, non-guest member of the token's workspace. Every record belongs to that workspace.
+- Roles and states of §6.1. Non-members get `400 NOT_FOUND` (the vault's existence is not
+  revealed). Pins: only the caller's own (`pinner = caller`), about a member of the vault other
+  than the caller; `kind` is `verified` or `tofu`.
 - `baseRev` matches (`409 VERSION_CONFLICT`); `keyVersion` equals the vault's current one
-  (`409 KEY_VERSION_MISMATCH`); `grant.keyVersion`, `grant.userId`, `grant.granterId == ownerId`.
+  (`409 KEY_VERSION_MISMATCH`); for a grant: `grant.keyVersion` current, `grant.userId` the
+  target, `grant.granterId == caller`, the caller an active owner or manager, the target `pending`
+  with a key bundle, and no `rotationPending`.
 - `X-Key-Proof` on every ✱ route.
-- The pairing and invitation state machines, commitments (§5.3, §7.1), expiries, rate limits
-  (pairing 5/h per account; invitations 20/day per vault).
-- Rotation completeness (§9.2); per-vault limits (e.g. 10,000 live items, configurable).
+- The pairing and verification state machines, commitments (§5.3, §7.1), `round`, expiries, rate
+  limits (pairing 5/h per member; verifications 20/day per vault).
+- Rotation completeness and `pendingUserIds` rules (§9.2); limits: per vault 10,000 live items,
+  32 MiB of live blob bytes (so that a rotation always fits its 48 MiB request) and 50,000 item
+  rows including tombstones; 50 shared vaults owned per member; 10 open event streams per member.
+- Error bodies use the envelope and codes of `docs/api.md`.
 
 ## 12. API data model appendix
 
-JSON, camelCase. `b64` = base64url without padding; `oid` = 24-hex ObjectId; `iid` = 22-char
-item id; times are RFC 3339 UTC strings. ✱ = `X-Key-Proof` required. The exhaustive route list is
-`docs/api.md`; these are the crypto-relevant shapes.
+The base path is `/public/v1/ssh`. JSON, camelCase. `b64` = base64url without padding; `oid` =
+24-hex ObjectId; `iid` = 22-char item id; times are RFC 3339 UTC strings. ✱ = `X-Key-Proof`
+required. These are the crypto-relevant shapes; the exhaustive contract (every route, field,
+limit and error) is `docs/api.md` and `docs/api-sharing.md`, which match them field for field.
 
 ### 12.1 Keys and devices
 
 ```jsonc
-// KeyBundle — GET /keys/bundle (404 before setup); PUT /keys/bundle ✱ adds the device fields
+// KeyBundle — GET /keys/bundle (400 NOT_FOUND before setup); PUT /keys/bundle ✱ adds the device fields
 { "identityPublicKey": "b64(65)", "identityPrivateWrap": "b64(61)",
   "recoveryWrap": "b64(61)", "ownerProofHash": "b64(32)", "createdAt": "…" }
-// PUT /keys/bundle body = KeyBundle without createdAt +
-  "devicePublicKey": "b64(65)", "deviceGrant": DeviceGrant
+// PUT /keys/bundle body = KeyBundle without createdAt + "devicePublicKey": "b64(65)", "deviceGrant": DeviceGrant
 // DeviceGrant
 { "approverPublicKey": "b64(65)", "wrap": "b64(61)" }
-// GET /keys/device → { "deviceId": "oid", "publicKey": "b64(65)|null", "grant": DeviceGrant|null }
-// PUT /keys/device ✱ { "publicKey": "b64(65)", "grant": DeviceGrant }
-// PUT /keys/recovery ✱ { "recoveryWrap": "b64(61)" }
-// GET /users/:id/identity (members and invitees only) → { "userId": "oid", "identityPublicKey": "b64(65)" }
+// PUT /keys/device ✱ { "publicKey": "b64(65)", "grant": DeviceGrant };  PUT /keys/recovery ✱ { "recoveryWrap": "b64(61)" }
+// PairingRequest: devicePublicKey b64(65), commitment b64(32), approverPublicKey b64(65)|null,
+//   nonce b64(32)|null, grant DeviceGrant|null (docs/api.md)
 ```
 
-### 12.2 Pairing
-
-```jsonc
-// POST /keys/pairing { "devicePublicKey": "b64(65)", "commitment": "b64(32)" } → { "id": "oid", "expiresAt": "…" }
-// POST /keys/pairing/:id/respond { "approverPublicKey": "b64(65)" }   (caller's device has a grant)
-// POST /keys/pairing/:id/reveal  { "nonce": "b64(32)" }                (400 on commitment mismatch)
-// POST /keys/pairing/:id/approve ✱ { "wrap": "b64(61)" }  |  POST /keys/pairing/:id/deny
-// PairingRequest (GET /keys/pairing/:id, GET /keys/pairing?status=open, SSE event: pairing)
-{ "id": "oid", "deviceId": "oid", "deviceName": "…", "devicePublicKey": "b64(65)",
-  "commitment": "b64(32)", "approverDeviceId": "oid|null", "approverPublicKey": "b64(65)|null",
-  "nonce": "b64(32)|null", "grant": DeviceGrant|null,
-  "status": "pending|responded|revealed|approved|denied|expired", "expiresAt": "…" }
-```
-
-### 12.3 Vaults and members
+### 12.2 Vaults, members and pins
 
 ```jsonc
 // VaultGrant
 { "userId": "oid", "keyVersion": 1, "granterId": "oid",
   "ephemeralPublicKey": "b64(65)", "wrap": "b64(61)" }
-// Vault (GET /vaults returns the caller's vaults with "me")
-{ "id": "oid", "name": "…", "kind": "personal|shared", "ownerId": "oid", "keyVersion": 1,
-  "changeSeq": 0, "rotationPending": false, "memberCount": 1,
-  "createdAt": "…", "updatedAt": "…", "me": Member }
 // POST /vaults ✱ { "id": "oid", "name": "…", "kind": "personal|shared", "grant": VaultGrant }
-// Member (GET /vaults/:id/members)
-{ "userId": "oid", "email": "…", "name": "…", "role": "owner|editor|viewer",
-  "identityPublicKey": "b64(65)", "joinedAt": "…",
-  "grant": VaultGrant|null,     // only in the caller's own record
-  "ownerPin": "b64(94)|null",   // only to that member
-  "memberPin": "b64(94)|null" } // only to the owner
-// POST /vaults/:id/members/:userId/grant ✱ { "inviteId": "oid", "grant": VaultGrant, "memberPin": "b64(94)" }
-// PUT  /vaults/:id/members/me/pin ✱ { "ownerPin": "b64(94)" }
-// PATCH /vaults/:id/members/:userId { "role": "editor|viewer" }
-// DELETE /vaults/:id/members/:userId  → owner removes (client then calls /rotate), or "me" leaves (sets rotationPending)
+// Member (crypto fields; GET /vaults/:id/members)
+{ "userId": "oid", "role": "owner|manager|editor|viewer", "state": "pending|active",
+  "identityPublicKey": "b64(65)|null",   // null: no key bundle yet
+  "grant": VaultGrant|null,              // only in the caller's own record
+  "pin": Pin|null }                      // the caller's own pin about this member
+// Pin
+{ "kind": "verified|tofu", "pin": "b64(94)", "updatedAt": "…" }
+// POST /vaults/:id/members/:userId/grant ✱ { "grant": VaultGrant }
+// PUT /vaults/:id/pins/:subjectId ✱ { "kind": "verified|tofu", "pin": "b64(94)" }
 // POST /vaults/:id/rotate ✱
-{ "fromKeyVersion": 1, "keyVersion": 2, "removeUserIds": ["oid"],
-  "grants": [VaultGrant], "items": [{ "id": "iid", "baseRev": 7, "blob": "b64" }] }
-  → { "keyVersion": 2, "changeSeq": 123 }
+{ "fromKeyVersion": 1, "keyVersion": 2, "grants": [VaultGrant], "pendingUserIds": ["oid"],
+  "items": [{ "id": "iid", "baseRev": 7, "blob": "b64" }] }
 ```
 
-### 12.4 Invitations
+### 12.3 Verifications
 
 ```jsonc
-// POST /vaults/:id/invites { "email": "…", "role": "editor|viewer" } → Invitation
-// POST /invites/:id/accept  { "commitment": "b64(32)" }   (invitee)
-// POST /invites/:id/respond { "nonce": "b64(32)" }        (owner)
-// POST /invites/:id/reveal  { "nonce": "b64(32)" }        (invitee; 400 on commitment mismatch)
-// POST /invites/:id/restart | /decline (invitee) | /cancel (owner)
-// Invitation
-{ "id": "oid", "vaultId": "oid", "vaultName": "…", "role": "editor|viewer",
-  "inviterId": "oid", "inviterEmail": "…", "inviteeEmail": "…", "inviteeId": "oid|null",
-  "ownerPublicKey": "b64(65)", "inviteePublicKey": "b64(65)|null",
-  "commitment": "b64(32)|null", "ownerNonce": "b64(32)|null", "inviteeNonce": "b64(32)|null",
-  "status": "pending|accepted|responded|revealed|completed|declined|cancelled|expired",
-  "createdAt": "…", "expiresAt": "…", "roundExpiresAt": "…|null" }
+// Verification (initiator = v1 "owner", responder = v1 "invitee", id = inviteId of §7.1)
+{ "id": "oid", "vaultId": "oid", "initiatorId": "oid", "responderId": "oid",
+  "initiatorPublicKey": "b64(65)", "responderPublicKey": "b64(65)|null", "round": 1,
+  "commitment": "b64(32)|null", "initiatorNonce": "b64(32)|null", "responderNonce": "b64(32)|null",
+  "status": "pending|accepted|responded|revealed|completed|declined|cancelled|expired", … }
+// POST /verifications/:id/accept { "commitment": "b64(32)" }       (responder)
+// POST /verifications/:id/respond { "round": 1, "nonce": "b64(32)" }  (initiator)
+// POST /verifications/:id/reveal  { "round": 1, "nonce": "b64(32)" }  (responder; 400 on mismatch)
+// POST /verifications/:id/confirm ✱ { "round": 1, "pin": "b64(94)" } (either; a verified pin)
 ```
 
-### 12.5 Items
+### 12.4 Items
 
 ```jsonc
 // ItemEnvelope (GET /vaults/:id/changes?cursor=N → { "items": [ItemEnvelope], "cursor": N, "hasMore": false })
@@ -637,31 +407,50 @@ item id; times are RFC 3339 UTC strings. ✱ = `X-Key-Proof` required. The exhau
 
 ## 13. Design notes (deviations and fixes)
 
-From `docs/plan.md` §4.3:
+Fixes to the original Termio design this spec was written from:
 1. **Static security code replaced by commit-then-reveal (§7).** A code over two identity keys the
    server already knows can be ground offline by the server choosing two substitute keys
-   (birthday search; even 40 bits is 2²⁰ work). The invitation now carries a commitment and two
-   nonces, which makes 6 digits sound and matches the pairing UX.
-2. **Vault grants are authenticated (§6.2).** The plan's grant used only an ephemeral key, so
-   anyone, including the server, could grant a VK it knows to a member or fabricate a "rotation";
-   clients would then seal new secrets under a server-known key. The added static ECDH with the
-   granter's IK, plus pins (§7.5), closes this. Cost: one more ECDH, two pin blobs per member.
+   (birthday search; even 40 bits is 2²⁰ work). The exchange carries a commitment and two nonces,
+   which makes 6 digits sound and matches the pairing UX.
+2. **Vault grants are authenticated (§6.2).** A grant made with an ephemeral key alone would let
+   anyone, including the server, grant a VK it knows or fabricate a "rotation"; clients would then
+   seal new secrets under a server-known key. The static ECDH with the granter's IK, plus pins
+   (§7.5), closes this. Cost: one more ECDH and one pin per pair.
 3. **keyVersion rollback.** Added `localMaxKeyVersion` and the rule that live items under an old
    `keyVersion` are invalid (§8.4). This also stops a removed member, with server help, from
    injecting items sealed under the old VK.
-4. **Vault names are plaintext** (the plan did not say). The invitee must see the vault name
-   before holding VK, and the keyless portal lists vaults. Listed as server-visible in §1.
+4. **Vault names are plaintext.** People must see the vault name before holding VK (a `pending`
+   vault). Listed as server-visible in §1.
 5. **Vault ids are client-generated ObjectIds** so the creating grant can bind the id in one
    atomic call. Server checks format and uniqueness.
 6. **Padding uses a u32 length prefix + zero bytes** (verifiable, unambiguous).
 7. **Tombstones drop the blob**; rotation re-seals raw padded bytes so unknown data survives.
-8. **New endpoints** not in plan §6: `/invites/:id/respond|reveal|restart|cancel`,
-   `PUT /vaults/:id/members/me/pin`, `GET /users/:id/identity`, member self-removal.
-9. **X-Key-Proof** is documented as protection against JWT theft only.
+8. **X-Key-Proof** is documented as protection against access-token theft only.
+
+Revision 2 (Copera):
+9. **Identity = Copera workspace member id; keys per membership** (§2, §4.1). Fits Copera's
+   tokens (one workspace per sign-in), workspace isolation and offboarding. Same person in two
+   workspaces = two key sets.
+10. **Devices are bound to OAuth grants** (§5.5): revoking the app signs a Mac out without losing
+    its device grant; explicit sign-out and device removal also revoke the grant.
+11. **Sharing by access principals with server-materialized members** (§6.5) and automatic
+    grants by any owner or manager (§6.6). The `manager` role removes the single-owner bottleneck
+    and gives owner succession (§9.5) a target.
+12. **Trust on first use by default** (§7.6), with the v1 exchange as optional verification. The
+    new label `pin-tofu` keeps the trust level inside the authenticated blob. This weakens the
+    guarantee against an actively malicious server for unverified pairs (§1); verified pairs keep
+    the v1 guarantee.
+13. **Removal is enforced by the server immediately and by cryptography at the next rotation**
+    (§9.1), which any owner or manager device performs. `pendingUserIds` lets a rotation proceed
+    when a member's key changed.
+14. **Verification calls carry `round`** so that `respond`, `reveal` and `confirm` bind to the
+    round the caller read.
+15. **No 404 or 410 statuses** at Copera's edge: missing or hidden resources are `400 NOT_FOUND`
+    and expired requests are `409` with the same codes as before (`docs/api.md`).
 
 From Drive: prefix `termio/v1/`; removed content chunks, names, name HMAC, shares, drops, E2E
 migration/turn-off, the web device, "remember this browser", `/desktop/authorize` shortcut and
 account reset; MK has no `keyVersion` (not rotated in v1; vault `keyVersion` is a different
 thing); added the identity key (same pattern as Drive's drop key: public on server, scalar
-sealed under wrapKey), vaults, pins, invitations, items. Pairing, device grant, recovery key
+sealed under wrapKey), vaults, pins, verifications, items. Pairing, device grant, recovery key
 encoding, owner proof and the sealed-blob format are byte-for-byte Drive's.

@@ -1,14 +1,14 @@
 # Client sync engine (APIKit + SyncKit)
 
 How the macOS app talks to the API and keeps vaults in sync. Normative crypto: `docs/E2E.md`;
-routes: `docs/api.md`. Code: `apps/macos/Packages/TermioKit/Sources/{APIKit,SyncKit}`.
+routes: `docs/api.md` and `docs/api-sharing.md`. Code: `apps/macos/Packages/TermioKit/Sources/{APIKit,SyncKit}`.
 
 ## Configuration
 
 | What | Where |
 | --- | --- |
-| API base URL | Info.plist key **`TermioAPIBaseURL`** (`APIConfiguration.infoPlistKey`), e.g. `https://api.example.com/api` (ends with `/api`). Empty or missing → `APIConfiguration.fromBundle().baseURL == nil` and every call throws `APIClientError.notConfigured`. |
-| Tokens | `KeychainTokenStore` (service `dev.christiancuri.Termio.auth`, account `tokens`, `AfterFirstUnlockThisDeviceOnly`; protocol constants). Tests: `InMemoryTokenStore`. |
+| Copera origin | Info.plist key **`TermioAPIBaseURL`** (`APIConfiguration.infoPlistKey`), set from the `TERMIO_API_BASE_URL` build setting (Debug `https://api-dev.copera.ai`, Release `https://api.copera.ai`); the `TERMIO_API_BASE_URL` environment variable overrides it at run time. Routes live under `<origin>/public/v1/ssh`, OAuth under `<origin>/oauth`. Missing or invalid → every call throws `APIClientError.notConfigured`. |
+| Tokens | `KeychainTokenStore` (service `ai.copera.ssh.auth`, account `tokens`, `AfterFirstUnlockThisDeviceOnly`; protocol constants). Tests: `InMemoryTokenStore`. |
 | MK + device key | `KeychainKeyStore` (VaultCrypto). Tests: `InMemoryKeyStore`. |
 | Cache | `~/Library/Application Support/<bundle id>/sync.sqlite` (dir `0700`, files `0600`), `SyncCache.defaultDirectory()`. Sealed blobs only. |
 
@@ -30,16 +30,21 @@ unchanged in place of `InMemoryVaultRepository`.
 ## APIKit
 
 - `TermioAPI` (protocol) / `APIClient`: one method per route in `docs/api.md`. DTOs are prefixed
-  `API` (`APIVault`, `APIMember`, `APIInvitation`, …); binary fields are base64url strings.
+  `API` (`APIVault`, `APIMember`, `APIAccessEntry`, `APIVerification`, …); binary fields are
+  base64url strings. Lists arrive wrapped in `{items}` and are unwrapped; the directory returns
+  `APIPage { items, nextCursor }`.
 - Bearer on every route, `X-Key-Proof` on ✱ routes (`proof:` parameter = raw ownerProof).
-- `401` → one refresh (single-flight across tasks; skipped when another task already rotated the
-  tokens) → one retry. `409 REFRESH_RACE` → re-read the newest tokens and retry. A rejected refresh
-  clears the tokens, calls `onSignedOut` and throws `APIClientError.notSignedIn`.
-- `APIError { status, code: APIErrorCode, message, rev, keyVersion, conflicts, retryAfter }`; every
-  enum decodes unknown values as `.unknown`.
-- `syncEvents()`: SSE `/sync/events` as `AsyncStream<SyncEvent>` (`connected`, `disconnected`,
-  `vault`, `membership`, `invite`, `pairing`); reconnects with backoff (1 s → 30 s, jitter, honours
-  `retry:`), drops the stream after 60 s without bytes, refreshes on `401`.
+- Sign-in is "Sign in with Copera" (OAuth code + PKCE S256, loopback redirect on `127.0.0.1`,
+  `APIClient.signIn`). The rotating refresh token is persisted before use; refresh runs single
+  flight 60 s before expiry and once on `401`. A `4xx` refresh answer other than `408`/`429` means
+  the grant is dead: tokens cleared, `onSignedOut` called, `APIClientError.notSignedIn` thrown
+  (keys and cache are kept).
+- `APIError { status, code: APIErrorCode, message, rev, keyVersion, conflicts, teamIds,
+  verificationId, limit, retryAfter }`; every enum decodes unknown values as `.unknown`.
+- `syncEvents()`: SSE `events` as `AsyncStream<SyncEvent>` (`connected`, `disconnected`,
+  `vault`, `membership`, `verification` (with `round`), `pairing`); reconnects with backoff (1 s → 30 s, jitter, honours
+  `retry:` and `Retry-After`; the backoff resets only after a stream stayed open 30 s, so a server
+  that closes streams at once, e.g. more than 10 per member, is not hammered), drops the stream after 60 s without bytes, refreshes on `401`.
 
 ## Account lifecycle (`AccountSession`, actor)
 
@@ -47,7 +52,7 @@ unchanged in place of `InMemoryVaultRepository`.
 
 | State | Screen | Calls |
 | --- | --- | --- |
-| `.signedOut` | Sign in / Create account | `signIn(email:password:)`, `register(email:password:name:)` |
+| `.signedOut` | Welcome: "Sign in with Copera" | `signIn(openURL:)` (then `GET /session` and `POST /devices`) |
 | `.needsKeySetup` | First device: recovery key | `beginAccountSetup()` → `RecoveryKeyConfirmation { recoveryKey, groupsToConfirm }`: show the key (13 groups), then ask for the listed groups (0-based) → `completeAccountSetup(confirmedGroups: [index: typed])` (`recoveryConfirmationMismatch` on a typo). Uploads the bundle, stores MK, creates the personal vault (on the first sync, so an interrupted setup repairs itself). |
 | `.needsDeviceApproval` | "Approve from another device" or "Use recovery key" | `makePairingRequest()` (below) or `recover(recoveryKey:)` (`recoveryKeyTypo` / `wrongRecoveryKey` / `keysDoNotMatchAccount`) |
 | `.ready` | The app | `repository`, `devices()`, `revokeDevice(id:)`, `rotateRecoveryKey()` (show the returned key once), `openPairingRequests()`, `makePairingApproval(for:)`, `signOut(force:)` |
@@ -97,7 +102,7 @@ numbers match. It will be able to open all your vaults." → `approve()` / `deny
   applied, and once caught up any cached envelope older than that is hidden (§8.4).
 - `syncNow()`: full sync, returns when done (pull-to-refresh).
 - `changes()` (VaultRepository) for item changes; `notifications()` for
-  `invitation`/`pairing`/`membership`/`statusChanged`/`signedOut`.
+  `verification`/`pairing`/`membership`/`ownerChanged`/`statusChanged`/`signedOut`.
 
 ### Status per vault: `status(of:)` / `statuses()` → `VaultSyncStatus`
 
@@ -106,12 +111,13 @@ numbers match. It will be able to open all your vaults." → `approve()` / `deny
 | `synced` / `syncing` | normal / spinner |
 | `offline` | "Offline — N changes will sync later" (`pendingChanges`) |
 | `waitingForKey` | "Waiting for new key": last accepted items, read-only, marked stale (`showsStaleItems`) |
-| `waitingForVerification` | "Waiting for verification" (shared vault without a usable owner pin; not usable) |
+| `waitingForAccess` | "Waiting for access": this user is a `pending` member; an owner or manager app must grant (no items) |
+| `granterKeyChanged(userId)` | "<name>'s security key changed": the grant comes from a granter whose pinned key changed; not opened |
 | `keyRolledBack` | "This vault's key was rolled back by the server" (read-only) |
 | `rotating` | "Rotating keys…" |
 | `error(message)` | error badge |
 
-`readOnly` is true for viewers and the three key states; writes throw
+`readOnly` is true for viewers and the key/access states; writes throw
 `VaultRepositoryError.readOnly` (viewer), `SyncError.waitingForKey` or `SyncError.readOnly`.
 
 ### Refused changes (§9.3)
@@ -127,37 +133,40 @@ to <vault>. N unsynced changes" (`lostAccess`) or "You can only view <vault>" (v
 dialog asks the key question ("Also copy key <label> to <vault>?" → `TransferRequest.keys`) and,
 for shared destinations, warns that all members will see the plaintext.
 
-## Sharing
+## Sharing (`docs/api-sharing.md`, `docs/E2E-vaults.md`)
+
+Access is declared as principals (a person or a Copera team) with a role `manager`, `editor` or
+`viewer`; the server turns them into members, `pending` until an owner or manager device grants
+them, then `active`.
 
 | Call | Notes |
 | --- | --- |
 | `createSharedVault(name:)` | ✱, owner self-grant |
-| `renameVault(_:to:)`, `deleteVault(_:)` | owner (`deleteVault` ✱) |
-| `members(of:)` → `[VaultMemberInfo]` | `keyStatus`: `.verified`, `.keyChanged` ("<name>'s security key changed"), `.unverified`, `.me` |
-| `setRole(_:for:in:)` | owner |
-| `removeMember(_:from:)` | owner; removes then rotates (§9.2, retries on `409`). Dialog: "<name> will lose access to new changes. They may have kept copies of passwords and keys they could already see — rotate those credentials on your servers." |
-| `leave(_:)` | member; the owner's app rotates on its next sync (`rotationPending`) |
-| `rotateKeys(of:removing:)` | manual rotation |
-| `invite(email:role:to:)`, `invitations()` | owner of a shared vault / incoming + outgoing |
-| `cancelInvitation(_:)` | owner withdraws an open invitation without a flow |
+| `renameVault(_:to:)`, `deleteVault(_:)` | manager+ / owner (✱) |
+| `transferOwnership(of:to:)` | owner, ✱; the previous owner stays as a manager |
+| `role(in:)`, `memberState(in:)` | from the cached member record |
+| `access(of:)`, `addAccess`, `changeAccess`, `removeAccess` | principals (✱ except remove); only the owner manages `manager` entries |
+| `members(of:)` → `[VaultMemberInfo]` | `state`, `sources`, `keyStatus`: `.me`, `.verified`, `.unverified` (TOFU pin or none), `.keyChanged`, `.notSetUp` |
+| `leave(_:)` | direct principals only (`TEAM_MEMBER` with `teamIds`); the owner gets `OWNER_CANNOT_LEAVE`; a pending member may leave |
+| `rotateKeys(of:)` | manager+, §9.2; key-changed members go in `pendingUserIds`, except the owner (never) and, in a manager's rotation, other managers: then it stops with `securityKeyChanged` |
+| `directoryMembers`, `directoryTeams` | cursor paged picker data |
+| `verifications()`, `startVerification(with:in:)`, `verificationFlow(for:)` | optional security code (§7) |
 
-### Invitation flows (`@MainActor @Observable`, one per invitation round)
+Engine: after `rotatePendingVaults` (vaults with `rotationPending` where this user is an active
+owner or manager), `grantPendingMembers` grants every `pending` member with a key bundle to the key
+in this user's pin about them; without a pin it first stores a `tofu` pin (§7.6). Members whose
+pinned key changed are skipped. Opening this user's own grant checks the granter is an owner or
+manager and opens it with this user's pin about the granter (TOFU on first use). Pins open only
+under the label of their reported kind; a `verified` pin is never overwritten by a `tofu` one.
 
-Owner — `repository.ownerInvitationFlow(for:)`, `start()`: `waitingForInvitee` → (invitee accepts;
-the flow answers with its nonce) `waitingForReveal` → `showCode(code)` → `confirmCodesMatch()`
-(re-fetches the invitation and refuses if the round changed: `failed(.invitationRoundChanged)`) →
-`granting` → `completed`. `codesDontMatch()` restarts the round; `cancelInvitation()`;
-`closed(status)` when declined/cancelled/expired.
+### Verification flow (`@MainActor @Observable`, `VerificationFlow`)
 
-Invitee — `repository.inviteeInvitationFlow(for:)`: `invited` → `accept()` → `waitingForOwner` →
-`showCode(code)` → `confirmCodesMatch()` → `waitingForOwnerGrant` → `completed` (owner pin stored,
-vault syncs). `codesDontMatch()` → back to `invited`; `decline()`.
-
-Both screens: "Compare this code with <name> over a call or in person. Only continue if it matches
-exactly." "Codes don't match" explains that someone may be intercepting the invitation. If the app
-quits between the invitee's "Codes match" and the owner's grant, the pin is lost: the vault shows
-"Waiting for verification" and the owner must remove and re-invite (E2E §7.5, no in-place
-re-verification in v1).
+One class for both roles (initiator = the one who started it). States: `incoming` (responder,
+`accept()` / `decline()`) → `waitingForOther` → `showCode(digits)` → `confirmCodesMatch()` ✱
+(re-fetches first; a changed round or nonce → `failed(.verificationRoundChanged)`) →
+`waitingForOtherConfirm` → `completed` (both pins `verified`). `codesDontMatch()` restarts the
+round; `cancel()` (initiator); `ended(status)` when declined, cancelled or expired. Copy: "Compare
+this code with <name> over a call or in person. Only continue if it matches exactly."
 
 ## Errors
 
@@ -179,7 +188,7 @@ try await local.wipe()                            // deletes local.sqlite and th
 - Same cache format as the synced cache (`SyncCache`, file `local.sqlite`, dir `0700`, files
   `0600`): every item is sealed with `ItemCipher` under a random 256-bit local key, and the vault
   list (names included) is sealed too. Nothing is plaintext on disk.
-- The key is a keychain generic password, service `dev.christiancuri.Termio.keys`, account
+- The key is a keychain generic password, service `ai.copera.ssh.keys`, account
   `local-vault-key` (`.<profile>` per app profile), `AfterFirstUnlockThisDeviceOnly`, not
   synchronizable (`KeychainLocalVaultKeyStore(profile:)`; protocol constants).
 - A new store gets `initialVaults` (default: one "Personal") and a new key. An existing store
@@ -195,27 +204,25 @@ cd apps/macos/Packages/TermioKit
 swift test --filter 'APIKitTests|SyncKitTests'     # no network: URLProtocol stub + in-memory fake server
 ```
 
-### Live harness (two users against the real API)
+### Live harness (two members against a Copera backend)
 
 `Tests/SyncKitTests/Live/LiveHarnessTests.swift`, skipped unless `TERMIO_LIVE_API=1`. It starts
-nothing. Flow: registers two `*@termio.test` users, sets both up (software device keys, in-memory
-key stores), pairs a second device for A (SAS on both sides), shares a vault through the invitation
-with code comparison, writes every item kind on A and reads it decrypted on B and A's second
-device, edits offline on both sides and merges a conflict, queues an offline edit on B, removes B
-(rotation to `keyVersion` 2), checks B lost access and sees its pending edit as refused, then dumps
-Mongo (binary fields as raw bytes) and asserts no plaintext marker is stored.
+nothing and opens no browser: it signs in with Copera tokens minted elsewhere for two workspace
+members without keys (A, a second grant of A for its second device, and B). Flow: sets both up
+(software device keys, in-memory key stores), pairs A's second device (SAS on both sides), shares a
+vault with B as a principal and verifies the security code, writes every item kind on A and reads
+it on B and A's second device, merges an offline conflict, queues an offline edit on B, removes B
+(rotation to `keyVersion` 2) and checks B lost access and sees its pending edit as refused.
 
 ```sh
-docker compose -f deploy/compose.dev.yml up -d mongo          # rs0 on 127.0.0.1:27017
-source ~/.nvm/nvm.sh && nvm use
-pnpm -F @termio/api build
-cd apps/api && PORT=3100 REGISTRATION_MODE=open REGISTER_RATE_LIMIT=1000 \
-  node --env-file-if-exists=.env dist/main.js &                # or: pnpm -F @termio/api dev (port 3000)
 cd apps/macos/Packages/TermioKit
-TERMIO_LIVE_API=1 TERMIO_LIVE_API_URL=http://127.0.0.1:3100/api \
+TERMIO_LIVE_API=1 TERMIO_LIVE_API_ORIGIN=https://api-dev.copera.ai \
+  TERMIO_LIVE_ACCESS_TOKEN=… TERMIO_LIVE_REFRESH_TOKEN=… \
+  TERMIO_LIVE_A2_ACCESS_TOKEN=… TERMIO_LIVE_A2_REFRESH_TOKEN=… \
+  TERMIO_LIVE_B_ACCESS_TOKEN=… TERMIO_LIVE_B_REFRESH_TOKEN=… \
   swift test --filter LiveHarnessTests
 ```
 
-`TERMIO_LIVE_API_URL` defaults to `http://127.0.0.1:3000/api`, `TERMIO_LIVE_MONGO_DB` to
-`termio-dev` (the database in `apps/api/.env`). Each run registers two accounts (the default
-register limit is 10/hour/IP).
+`TERMIO_LIVE_API_ORIGIN` defaults to `http://127.0.0.1:8081`. With `TERMIO_LIVE_MONGO_URI` set
+(the backend's database, needs `mongosh`), the run also dumps every stored document and asserts no
+plaintext marker is in it, with the shared vault id as positive control.

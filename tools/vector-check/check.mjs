@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Independent checker for docs/vectors/*.json, written from docs/E2E.md and
-// docs/vectors/README.md only. Uses node:crypto exclusively; no dependencies.
+// docs/vectors/README.md only (§6–§9 of the spec are in docs/E2E-vaults.md).
+// Uses node:crypto exclusively; no dependencies.
 // Run: node tools/vector-check/check.mjs [vectorsDir]
 import crypto from "node:crypto";
 import fs from "node:fs";
@@ -322,6 +323,13 @@ const sixDigits = (digest) => {
   return `${s.slice(0, 3)} ${s.slice(3)}`;
 };
 
+// E2E §7.5 (v1 rev 2): the pin kind selects the label; anything else is invalid-input.
+const PIN_LABELS = { verified: "pin", tofu: "pin-tofu" };
+const pinLabel = (kind) =>
+  Object.hasOwn(PIN_LABELS, kind)
+    ? PIN_LABELS[kind]
+    : fail("invalid-input", `unknown pin kind ${kind}`);
+
 const ops = {
   hkdf: {
     hkdf: (i) => ({
@@ -516,6 +524,32 @@ const ops = {
         : "key-changed",
     }),
   },
+  // v1 rev 2, E2E §7.5: kind "verified" -> label "pin", kind "tofu" -> label "pin-tofu".
+  "pin-tofu": {
+    seal: (i) => {
+      const label = pinLabel(i.kind);
+      const wrapKey = HKDF(hex(i.mk), "wrap");
+      const pin = seal(
+        wrapKey,
+        label,
+        Buffer.concat([oid(i.vaultId), oid(i.subjectUserId)]),
+        decodePub(hex(i.subjectPublicKey)),
+        hex(i.nonce),
+      );
+      if (pin.length !== 94) throw new Error(`pin length ${pin.length}`);
+      return { wrapKey, pin };
+    },
+    open: (i) => {
+      const label = pinLabel(i.kind);
+      const pt = open(
+        HKDF(hex(i.mk), "wrap"),
+        label,
+        Buffer.concat([oid(i.vaultId), oid(i.subjectUserId)]),
+        hex(i.pin),
+      );
+      return { subjectPublicKey: decodePub(pt) };
+    },
+  },
   invitation: {
     commitment: (i) => ({
       commitment: hashLabel(
@@ -681,6 +715,10 @@ const ops = {
 
 // Which rule each op follows, printed with failures.
 const SPEC = {
+  "pin-tofu/seal":
+    "E2E §7.5: seal(HKDF(MK,'wrap'), L(kind), vaultId ‖ subjectUserId, IK_pub); unknown kind -> invalid-input",
+  "pin-tofu/open":
+    "E2E §7.5: a pin opens only with the label of its kind; validate kind and ids first",
   "hkdf/hkdf":
     "E2E §2 HKDF: HKDF-SHA256 (RFC 5869), info = L(name), 32 B, empty salt",
   "seal/seal":

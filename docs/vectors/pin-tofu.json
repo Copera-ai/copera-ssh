@@ -1,0 +1,182 @@
+{
+  "spec": "termio/v1",
+  "file": "pin-tofu",
+  "description": "Pin kinds of E2E.md §7.5 (v1 rev 2): kind \"verified\" seals under label \"pin\" (byte-identical to pin.json), kind \"tofu\" under \"pin-tofu\". A pin opens only with the label of its own kind. The invitee's MK is 808182…9f",
+  "cases": [
+    {
+      "name": "tofu memberPin (owner pins invitee)",
+      "op": "seal",
+      "input": {
+        "kind": "tofu",
+        "mk": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+        "vaultId": "65a000000000000000000021",
+        "subjectUserId": "65a000000000000000000002",
+        "subjectPublicKey": "04d65a93977caa3d1b081852ff57a79e465f1660577304baead505dd3a48589cf350185e895372df6221ea3a137557e473fddb6755f05bd507c3c533fce9c91285",
+        "nonce": "000000000000000000000001"
+      },
+      "output": {
+        "wrapKey": "2f8bd4c9e6a6aee350e3b55dfcfcf407b2f56ca62b4ca550a3df4122aff40993",
+        "pin": "01000000000000000000000001dd40140c7aa4008920f304d32efb6597ec8e98b06abf1e439d1cd07bcf2925d1edbee0a6d2728eb23e103c0f310405780dd3d6f8e42554544d4d02b3d50002a05c27327e9421c628d7a82bb49fc42b95a2"
+      }
+    },
+    {
+      "name": "tofu ownerPin (invitee pins owner)",
+      "op": "seal",
+      "input": {
+        "kind": "tofu",
+        "mk": "808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f",
+        "vaultId": "65a000000000000000000021",
+        "subjectUserId": "65a000000000000000000001",
+        "subjectPublicKey": "040217e617f0b6443928278f96999e69a23a4f2c152bdf6d6cdf66e5b80282d4ed194a7debcb97712d2dda3ca85aa8765a56f45fc758599652f2897c65306e5794",
+        "nonce": "000000000000000000000002"
+      },
+      "output": {
+        "wrapKey": "20f178d296b663498452dbae1a77a1a87f44e5d7f59f04d601e500880c906c5f",
+        "pin": "01000000000000000000000002e80619518048f7baf04e94db79cd47b5d7c15a1c96e846f2240fbf87e502a74b71cc85f7205da19c041de6fa0bc8d9291380400f0f6bb990d7b6a504ba9db7ba535456908c025899dbcd10aaad64c18325"
+      }
+    },
+    {
+      "name": "verified memberPin equals pin.json",
+      "op": "seal",
+      "input": {
+        "kind": "verified",
+        "mk": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+        "vaultId": "65a000000000000000000021",
+        "subjectUserId": "65a000000000000000000002",
+        "subjectPublicKey": "04d65a93977caa3d1b081852ff57a79e465f1660577304baead505dd3a48589cf350185e895372df6221ea3a137557e473fddb6755f05bd507c3c533fce9c91285",
+        "nonce": "000000000000000000000001"
+      },
+      "output": {
+        "wrapKey": "2f8bd4c9e6a6aee350e3b55dfcfcf407b2f56ca62b4ca550a3df4122aff40993",
+        "pin": "01000000000000000000000001dd40140c7aa4008920f304d32efb6597ec8e98b06abf1e439d1cd07bcf2925d1edbee0a6d2728eb23e103c0f310405780dd3d6f8e42554544d4d02b3d50002a05c1168dbeaa53d431bd0a45b1461063982"
+      }
+    },
+    {
+      "name": "unknown kind",
+      "op": "seal",
+      "input": {
+        "kind": "trusted",
+        "mk": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+        "vaultId": "65a000000000000000000021",
+        "subjectUserId": "65a000000000000000000002",
+        "subjectPublicKey": "04d65a93977caa3d1b081852ff57a79e465f1660577304baead505dd3a48589cf350185e895372df6221ea3a137557e473fddb6755f05bd507c3c533fce9c91285",
+        "nonce": "000000000000000000000001"
+      },
+      "error": "invalid-input"
+    },
+    {
+      "name": "open tofu memberPin",
+      "op": "open",
+      "input": {
+        "kind": "tofu",
+        "mk": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+        "vaultId": "65a000000000000000000021",
+        "subjectUserId": "65a000000000000000000002",
+        "pin": "01000000000000000000000001dd40140c7aa4008920f304d32efb6597ec8e98b06abf1e439d1cd07bcf2925d1edbee0a6d2728eb23e103c0f310405780dd3d6f8e42554544d4d02b3d50002a05c27327e9421c628d7a82bb49fc42b95a2"
+      },
+      "output": {
+        "subjectPublicKey": "04d65a93977caa3d1b081852ff57a79e465f1660577304baead505dd3a48589cf350185e895372df6221ea3a137557e473fddb6755f05bd507c3c533fce9c91285"
+      }
+    },
+    {
+      "name": "open tofu ownerPin",
+      "op": "open",
+      "input": {
+        "kind": "tofu",
+        "mk": "808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f",
+        "vaultId": "65a000000000000000000021",
+        "subjectUserId": "65a000000000000000000001",
+        "pin": "01000000000000000000000002e80619518048f7baf04e94db79cd47b5d7c15a1c96e846f2240fbf87e502a74b71cc85f7205da19c041de6fa0bc8d9291380400f0f6bb990d7b6a504ba9db7ba535456908c025899dbcd10aaad64c18325"
+      },
+      "output": {
+        "subjectPublicKey": "040217e617f0b6443928278f96999e69a23a4f2c152bdf6d6cdf66e5b80282d4ed194a7debcb97712d2dda3ca85aa8765a56f45fc758599652f2897c65306e5794"
+      }
+    },
+    {
+      "name": "open verified memberPin",
+      "op": "open",
+      "input": {
+        "kind": "verified",
+        "mk": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+        "vaultId": "65a000000000000000000021",
+        "subjectUserId": "65a000000000000000000002",
+        "pin": "01000000000000000000000001dd40140c7aa4008920f304d32efb6597ec8e98b06abf1e439d1cd07bcf2925d1edbee0a6d2728eb23e103c0f310405780dd3d6f8e42554544d4d02b3d50002a05c1168dbeaa53d431bd0a45b1461063982"
+      },
+      "output": {
+        "subjectPublicKey": "04d65a93977caa3d1b081852ff57a79e465f1660577304baead505dd3a48589cf350185e895372df6221ea3a137557e473fddb6755f05bd507c3c533fce9c91285"
+      }
+    },
+    {
+      "name": "tofu pin presented as verified",
+      "op": "open",
+      "input": {
+        "kind": "verified",
+        "mk": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+        "vaultId": "65a000000000000000000021",
+        "subjectUserId": "65a000000000000000000002",
+        "pin": "01000000000000000000000001dd40140c7aa4008920f304d32efb6597ec8e98b06abf1e439d1cd07bcf2925d1edbee0a6d2728eb23e103c0f310405780dd3d6f8e42554544d4d02b3d50002a05c27327e9421c628d7a82bb49fc42b95a2"
+      },
+      "error": "authentication"
+    },
+    {
+      "name": "verified pin presented as tofu",
+      "op": "open",
+      "input": {
+        "kind": "tofu",
+        "mk": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+        "vaultId": "65a000000000000000000021",
+        "subjectUserId": "65a000000000000000000002",
+        "pin": "01000000000000000000000001dd40140c7aa4008920f304d32efb6597ec8e98b06abf1e439d1cd07bcf2925d1edbee0a6d2728eb23e103c0f310405780dd3d6f8e42554544d4d02b3d50002a05c1168dbeaa53d431bd0a45b1461063982"
+      },
+      "error": "authentication"
+    },
+    {
+      "name": "tofu memberPin with swapped subject userId",
+      "op": "open",
+      "input": {
+        "kind": "tofu",
+        "mk": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+        "vaultId": "65a000000000000000000021",
+        "subjectUserId": "65a000000000000000000001",
+        "pin": "01000000000000000000000001dd40140c7aa4008920f304d32efb6597ec8e98b06abf1e439d1cd07bcf2925d1edbee0a6d2728eb23e103c0f310405780dd3d6f8e42554544d4d02b3d50002a05c27327e9421c628d7a82bb49fc42b95a2"
+      },
+      "error": "authentication"
+    },
+    {
+      "name": "tofu memberPin opened with another account's MK",
+      "op": "open",
+      "input": {
+        "kind": "tofu",
+        "mk": "808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f",
+        "vaultId": "65a000000000000000000021",
+        "subjectUserId": "65a000000000000000000002",
+        "pin": "01000000000000000000000001dd40140c7aa4008920f304d32efb6597ec8e98b06abf1e439d1cd07bcf2925d1edbee0a6d2728eb23e103c0f310405780dd3d6f8e42554544d4d02b3d50002a05c27327e9421c628d7a82bb49fc42b95a2"
+      },
+      "error": "authentication"
+    },
+    {
+      "name": "open: unknown kind",
+      "op": "open",
+      "input": {
+        "kind": "trusted",
+        "mk": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+        "vaultId": "65a000000000000000000021",
+        "subjectUserId": "65a000000000000000000002",
+        "pin": "01000000000000000000000001dd40140c7aa4008920f304d32efb6597ec8e98b06abf1e439d1cd07bcf2925d1edbee0a6d2728eb23e103c0f310405780dd3d6f8e42554544d4d02b3d50002a05c27327e9421c628d7a82bb49fc42b95a2"
+      },
+      "error": "invalid-input"
+    },
+    {
+      "name": "open: authentic tofu pin whose plaintext is not a valid point",
+      "op": "open",
+      "input": {
+        "kind": "tofu",
+        "mk": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+        "vaultId": "65a000000000000000000021",
+        "subjectUserId": "65a000000000000000000002",
+        "pin": "0100000000000000000000000363771350a12a194d57869598353ff33659d6c1d8d039dcd58e6fdbfd2dcf092527a1f766069cccc38e3396edf6ccd83fb58f5e2279fea3545de9cc892cb878ae71fa5521843626b2bf04e33d0fa6b0792f"
+      },
+      "error": "invalid-input"
+    }
+  ]
+}

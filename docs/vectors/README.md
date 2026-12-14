@@ -1,11 +1,11 @@
-# Test vectors for `docs/E2E.md`
+# Test vectors for `docs/E2E.md` and `docs/E2E-vaults.md`
 
 The Swift `VaultCrypto` package generates these files from fixed inputs; its tests fail if a
 committed file differs from the generator by a single byte. A second, independent implementation
 (any language) MUST load the same files and reproduce every case, positive and negative. Vectors
 are never written or edited by hand.
 
-This README plus `docs/E2E.md` is everything a checker needs: every operation (`op`) below says
+This README plus `docs/E2E.md` and `docs/E2E-vaults.md` (§6–§9) is everything a checker needs: every operation (`op`) below says
 exactly which inputs it takes, what it computes (with the spec section) and which outputs or
 error it expects.
 
@@ -18,7 +18,8 @@ swift test --filter VaultCryptoTests                          # verify only (CI)
 ```
 
 One run is enough: with the variable set, every file is written once before any test reads one.
-Existing files stay byte-identical unless the spec's format version changes.
+Existing files stay byte-identical unless the spec's format version changes; a revision that
+adds an operation or label adds a new file instead (`pin-tofu.json`, v1 rev 2).
 
 ## File format
 
@@ -212,6 +213,17 @@ which these vectors do not model.
 
 The `memberPin` case is sealed with the owner MK `000102…1f`. The `ownerPin` case is sealed with
 the invitee MK `808182…9f`.
+
+### `pin-tofu.json` (§7.5, v1 rev 2)
+
+Added by revision 2 as a new file so that the eleven files above stay byte-identical. Every case
+carries `kind`: `"verified"` selects label `pin`, `"tofu"` selects label `pin-tofu`. Any other
+`kind` is `invalid-input`, checked before any cryptography.
+
+| op | input | output / error |
+|---|---|---|
+| `seal` | `kind`, `mk` (of the pinning user), `vaultId`, `subjectUserId`, `subjectPublicKey`, `nonce` | `wrapKey` = HKDF(MK, "wrap"); `pin` = seal(wrapKey, label(kind), vaultId ‖ subjectUserId, subjectPub) (94 B). The `verified` case uses the inputs of `pin.json`'s `memberPin` case and yields the same bytes |
+| `open` | `kind`, `mk`, `vaultId`, `subjectUserId`, `pin` | `subjectPublicKey`. A pin opened with the other kind's label, a swapped subject or another account's MK → `authentication`. An authentic pin whose plaintext is not a valid 65-byte point → `invalid-input` |
 
 ### `invitation.json` (§7.1)
 

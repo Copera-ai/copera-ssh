@@ -143,7 +143,7 @@ auto-save) and `VaultRepository`.
 - **Release.** `make release VERSION=x.y.z`: archive, Developer ID export (app, Sparkle,
   `Contents/Helpers`, hardened runtime), verification, DMG with `Branding/` background
   (`make dmg-background` redraws it), notarize (profile from `$NOTARY_PROFILE`, else
-  `.notary-profile`, else `apple-notary`), staple, Gatekeeper, zip, `sign_update`, appcast.
+  `.notary-profile`, else `copera-notary`), staple, Gatekeeper, zip, `sign_update`, appcast.
   `make publish VERSION=x.y.z` tags, pushes and runs `gh release create`. `DRY_RUN=1` on both runs
   the local steps and stops before the first network call.
 
