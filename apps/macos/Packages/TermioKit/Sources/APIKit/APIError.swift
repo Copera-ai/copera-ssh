@@ -1,18 +1,15 @@
 import Foundation
 
-/// `ApiError.code` (`packages/common/src/contracts/errors.ts`). Unknown or
-/// missing codes decode to ``unknown``.
+/// The `code` of Copera's error envelope `{ message, code, ... }` (`docs/api.md`, "Errors").
+/// The HTTP status comes from the response, never from the body. Unknown or missing codes
+/// decode to ``unknown``.
 public enum APIErrorCode: String, Sendable, Codable, CaseIterable {
     case validationError = "VALIDATION_ERROR"
     case unauthorized = "UNAUTHORIZED"
-    case invalidCredentials = "INVALID_CREDENTIALS"
-    case invalidSession = "INVALID_SESSION"
-    case sessionExpired = "SESSION_EXPIRED"
-    case refreshRace = "REFRESH_RACE"
-    case registrationClosed = "REGISTRATION_CLOSED"
-    case emailTaken = "EMAIL_TAKEN"
-    case wrongPassword = "WRONG_PASSWORD"
     case forbidden = "FORBIDDEN"
+    case featureDisabled = "FEATURE_DISABLED"
+    case deviceNotRegistered = "DEVICE_NOT_REGISTERED"
+    case payloadTooLarge = "PAYLOAD_TOO_LARGE"
     case notFound = "NOT_FOUND"
     case rateLimited = "RATE_LIMITED"
     case invalidKeyProof = "INVALID_KEY_PROOF"
@@ -27,11 +24,17 @@ public enum APIErrorCode: String, Sendable, Codable, CaseIterable {
     case personalVault = "PERSONAL_VAULT"
     case invalidGrant = "INVALID_GRANT"
     case ownerOnly = "OWNER_ONLY"
+    case managerOnly = "MANAGER_ONLY"
+    case pendingMember = "PENDING_MEMBER"
+    case invalidPrincipal = "INVALID_PRINCIPAL"
+    case memberState = "MEMBER_STATE"
+    case rotationPending = "ROTATION_PENDING"
+    case teamMember = "TEAM_MEMBER"
+    case ownerCannotLeave = "OWNER_CANNOT_LEAVE"
+    case verificationOpen = "VERIFICATION_OPEN"
+    case verificationState = "VERIFICATION_STATE"
+    case verificationExpired = "VERIFICATION_EXPIRED"
     case readOnly = "READ_ONLY"
-    case alreadyMember = "ALREADY_MEMBER"
-    case userNotFound = "USER_NOT_FOUND"
-    case inviteState = "INVITE_STATE"
-    case inviteExpired = "INVITE_EXPIRED"
     case versionConflict = "VERSION_CONFLICT"
     case keyVersionMismatch = "KEY_VERSION_MISMATCH"
     case rotationMismatch = "ROTATION_MISMATCH"
@@ -55,7 +58,8 @@ public struct APIRevConflict: Codable, Sendable, Equatable {
     }
 }
 
-/// A non-2xx answer from the API.
+/// A non-2xx answer from the API. Copera has no 404/410: "gone" answers are `400 NOT_FOUND`
+/// or `409` with the old code, so callers branch on ``code``.
 public struct APIError: Error, Sendable, Equatable {
     public var status: Int
     public var code: APIErrorCode
@@ -66,6 +70,13 @@ public struct APIError: Error, Sendable, Equatable {
     public var keyVersion: Int?
     /// `VERSION_CONFLICT` on batch / rotate.
     public var conflicts: [APIRevConflict]?
+    /// `TEAM_MEMBER`: the teams the membership also comes from.
+    public var teamIds: [String]?
+    /// `VERIFICATION_OPEN`: the open verification.
+    public var verificationId: String?
+    /// `LIMIT_EXCEEDED`: `"items"`, `"bytes"`, `"access"`, `"vaults"` (shared vaults owned) or `"rows"`
+    /// (item rows in a vault, tombstones included).
+    public var limit: String?
     /// Parsed `Retry-After` header (seconds), on any non-2xx that carries one.
     public var retryAfter: TimeInterval?
 
@@ -76,6 +87,9 @@ public struct APIError: Error, Sendable, Equatable {
         rev: Int? = nil,
         keyVersion: Int? = nil,
         conflicts: [APIRevConflict]? = nil,
+        teamIds: [String]? = nil,
+        verificationId: String? = nil,
+        limit: String? = nil,
         retryAfter: TimeInterval? = nil
     ) {
         self.status = status
@@ -84,6 +98,9 @@ public struct APIError: Error, Sendable, Equatable {
         self.rev = rev
         self.keyVersion = keyVersion
         self.conflicts = conflicts
+        self.teamIds = teamIds
+        self.verificationId = verificationId
+        self.limit = limit
         self.retryAfter = retryAfter
     }
 
@@ -97,6 +114,9 @@ public struct APIError: Error, Sendable, Equatable {
             rev: decoded?.rev,
             keyVersion: decoded?.keyVersion,
             conflicts: decoded?.conflicts,
+            teamIds: decoded?.teamIds,
+            verificationId: decoded?.verificationId,
+            limit: decoded?.limit,
             retryAfter: retryAfterHeader.flatMap { RetryAfter.parse($0, now: now) }
         )
     }
@@ -107,8 +127,11 @@ public struct APIError: Error, Sendable, Equatable {
         var rev: Int?
         var keyVersion: Int?
         var conflicts: [APIRevConflict]?
+        var teamIds: [String]?
+        var verificationId: String?
+        var limit: String?
 
-        enum CodingKeys: CodingKey { case message, code, rev, keyVersion, conflicts }
+        enum CodingKeys: CodingKey { case message, code, rev, keyVersion, conflicts, teamIds, verificationId, limit }
 
         init(from decoder: any Decoder) throws {
             let container = try decoder.container(keyedBy: CodingKeys.self)
@@ -118,6 +141,9 @@ public struct APIError: Error, Sendable, Equatable {
             rev = try? container.decodeIfPresent(Int.self, forKey: .rev)
             keyVersion = try? container.decodeIfPresent(Int.self, forKey: .keyVersion)
             conflicts = try? container.decodeIfPresent([APIRevConflict].self, forKey: .conflicts)
+            teamIds = try? container.decodeIfPresent([String].self, forKey: .teamIds)
+            verificationId = try? container.decodeIfPresent(String.self, forKey: .verificationId)
+            limit = try? container.decodeIfPresent(String.self, forKey: .limit)
         }
     }
 }
@@ -126,7 +152,7 @@ public struct APIError: Error, Sendable, Equatable {
 public enum APIClientError: Error, Equatable, Sendable {
     /// ``APIConfiguration/baseURL`` is `nil`.
     case notConfigured
-    /// No tokens stored, or the refresh token was rejected: sign in again.
+    /// No tokens stored, or Copera rejected the refresh token: sign in again.
     case notSignedIn
     /// The response was not HTTP or could not be decoded.
     case invalidResponse(String)

@@ -16,6 +16,9 @@ public enum Seal {
         case identityPrivate = "identity-private"
         case vaultGrant = "vault-grant"
         case pin
+        /// Trust-on-first-use pin (§7.6): same blob as `pin`, different label, so a server
+        /// cannot present an unverified pin as a verified one.
+        case pinTofu = "pin-tofu"
         case item
     }
 

@@ -23,6 +23,9 @@ struct TestDevice {
 
     func sync() async throws { try await repo.syncNow() }
 
+    /// "Sign in with Copera" as the fake API's ``FakeAPI/ssoEmail`` (no browser is opened).
+    func signIn() async throws { try await session.signIn(openURL: Harness.noBrowser) }
+
     /// The vault of the given kind (first match), or the named one.
     func vault(_ kind: Vault.Kind = .personal, named name: String? = nil) async throws -> Vault {
         let vaults = try await repo.vaults()
@@ -37,14 +40,16 @@ struct TestDevice {
 }
 
 enum Harness {
-    static let password = "fixture-password-123"
+    /// The fakes never open a URL; real code must not reach this either.
+    static let noBrowser: @Sendable (URL) async -> Bool = { _ in false }
 
     static let options = AccountSession.Options(
         cacheDirectory: nil, deviceName: "Fixture Mac", preferSecureEnclave: false, pollInterval: .milliseconds(20)
     )
 
-    static func device(_ server: FakeServer, options: AccountSession.Options = options) -> TestDevice {
-        let api = FakeAPI(server: server)
+    /// A fresh install whose browser sign-in picks the Copera member `email`.
+    static func device(_ server: FakeServer, email: String? = nil, options: AccountSession.Options = options) -> TestDevice {
+        let api = FakeAPI(server: server, email: email)
         let keyStore = InMemoryKeyStore()
         return TestDevice(api: api, keyStore: keyStore, session: AccountSession(api: api, keyStore: keyStore, options: options))
     }
@@ -55,12 +60,13 @@ enum Harness {
         return Dictionary(uniqueKeysWithValues: confirmation.groupsToConfirm.map { ($0, parts[$0]) })
     }
 
-    /// Registers, runs key setup and the first sync. Returns the device and its recovery key.
+    /// First sign-in of a new member, key setup and the first sync. Returns the device and its
+    /// recovery key.
     static func account(
         _ server: FakeServer, email: String, options: AccountSession.Options = options
     ) async throws -> (device: TestDevice, recoveryKey: String) {
-        let device = device(server, options: options)
-        try await device.session.register(email: email, password: password, name: email.components(separatedBy: "@")[0])
+        let device = device(server, email: email, options: options)
+        try await device.signIn()
         let confirmation = try await device.session.beginAccountSetup()
         try await device.session.completeAccountSetup(confirmedGroups: groups(of: confirmation))
         try await device.sync()
@@ -69,8 +75,8 @@ enum Harness {
 
     /// Another device of an existing account, unlocked with the recovery key.
     static func secondDevice(_ server: FakeServer, email: String, recoveryKey: String) async throws -> TestDevice {
-        let device = device(server)
-        try await device.session.signIn(email: email, password: password)
+        let device = device(server, email: email)
+        try await device.signIn()
         try await device.session.recover(recoveryKey: recoveryKey)
         try await device.sync()
         return device

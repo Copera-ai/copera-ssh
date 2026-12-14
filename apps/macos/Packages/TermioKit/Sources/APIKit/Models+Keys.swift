@@ -1,6 +1,6 @@
 import Foundation
 
-// Mirrors `packages/common/src/contracts/keys.ts`. Binary fields are canonical base64url strings.
+// `docs/api.md`, "Keys" and "Pairing". Binary fields are canonical base64url strings.
 
 public struct APIDeviceGrant: Codable, Sendable, Equatable {
     public var approverPublicKey: String

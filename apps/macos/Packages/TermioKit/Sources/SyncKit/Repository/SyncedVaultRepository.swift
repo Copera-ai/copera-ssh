@@ -18,6 +18,8 @@ struct VaultRuntime {
     var id: VaultID { snapshot.vault.id }
     var currentKey: VaultKey? { keys[localMaxKeyVersion] }
     var isOwner: Bool { info.me.role == .owner }
+    /// An active owner or manager: may grant, rotate and change access.
+    var isActiveGranter: Bool { info.me.state == .active && info.me.role.isManagerOrAbove }
 
     /// Not caught up with the server yet (waiting for a newer grant, or changes not pulled): the
     /// cached envelopes, each accepted when received, stay visible.
@@ -30,7 +32,7 @@ struct VaultRuntime {
     var isReadOnly: Bool {
         if info.me.role == .viewer || removed { return true }
         switch phase {
-        case .waitingForKey, .waitingForVerification, .keyRolledBack: return true
+        case .waitingForKey, .waitingForAccess, .granterKeyChanged, .keyRolledBack: return true
         default: return currentKey == nil
         }
     }
@@ -131,7 +133,7 @@ public actor SyncedVaultRepository: VaultRepository {
 
     private func dropChangeSubscriber(_ id: UUID) { changeSubscribers[id] = nil }
 
-    /// Invitation, pairing and membership events for the UI flows.
+    /// Verification, pairing and membership events for the UI flows.
     public func notifications() -> AsyncStream<SyncNotification> {
         let id = UUID()
         let (stream, continuation) = AsyncStream.makeStream(of: SyncNotification.self, bufferingPolicy: .bufferingNewest(64))
@@ -233,7 +235,8 @@ public actor SyncedVaultRepository: VaultRepository {
     func rebuildSnapshot(_ vault: VaultID) {
         guard let runtime = runtimes[vault] else { return }
         var documents: [ItemID: ItemCodec.Document] = [:]
-        if let objectId = try? Codec.vaultObjectId(vault) {
+        // A pending member has no grant and is shown nothing ("Waiting for access").
+        if runtime.info.me.state != .pending, let objectId = try? Codec.vaultObjectId(vault) {
             // Cached envelopes were checked when they were received (§8.4). While a newer key
             // version is being caught up with (waiting for the grant, or the re-sealed items not
             // pulled yet) they stay visible, read-only and marked stale; once caught up, any

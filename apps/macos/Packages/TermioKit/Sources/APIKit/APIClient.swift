@@ -1,20 +1,23 @@
 import Foundation
 
-/// Typed client for the Termio HTTP API (`docs/api.md`).
+/// Typed client for the Copera SSH sync API (`docs/api.md`).
 ///
-/// Adds `Authorization: Bearer` from the ``TokenStore``. On a `401` it
-/// refreshes the session once (single-flight across concurrent tasks) and
-/// retries once. `429` / `503` are surfaced with ``APIError/retryAfter``;
-/// scheduling a retry is the caller's job. Never logs tokens, proofs or blobs.
+/// Adds `Authorization: Bearer` from the ``TokenStore``, refreshing first when the access token
+/// is about to expire, and once more on a `401` (single-flight across concurrent tasks, see
+/// ``TokenRefresher``) before retrying once. `429` / `503` are surfaced with
+/// ``APIError/retryAfter``; scheduling a retry is the caller's job. Never logs tokens, proofs
+/// or blobs.
 public final class APIClient: TermioAPI {
     public let configuration: APIConfiguration
     public let tokenStore: any TokenStore
     public let session: URLSession
+    let oauth: CoperaOAuthHTTP
     let refresher: TokenRefresher
     let timing: SyncEventsTiming
+    let now: @Sendable () -> Date
 
-    /// - Parameter onSignedOut: called when the refresh token is rejected and
-    ///   the stored tokens were cleared.
+    /// - Parameter onSignedOut: called when Copera rejects the refresh token (the grant is
+    ///   dead) and the stored tokens were cleared. Keys and caches are the caller's business.
     public convenience init(
         configuration: APIConfiguration,
         tokenStore: any TokenStore,
@@ -22,62 +25,33 @@ public final class APIClient: TermioAPI {
         onSignedOut: (@Sendable () -> Void)? = nil
     ) {
         self.init(
-            configuration: configuration,
-            tokenStore: tokenStore,
-            session: session,
-            onSignedOut: onSignedOut,
-            timing: SyncEventsTiming(),
-            refreshRaceDelay: .milliseconds(200)
+            configuration: configuration, tokenStore: tokenStore, session: session, onSignedOut: onSignedOut,
+            timing: SyncEventsTiming(), now: { Date() }
         )
     }
 
-    /// Test seam: injectable SSE timings and `REFRESH_RACE` re-read delay.
+    /// Test seam: injectable SSE timings and clock.
     init(
         configuration: APIConfiguration,
         tokenStore: any TokenStore,
         session: URLSession,
         onSignedOut: (@Sendable () -> Void)?,
         timing: SyncEventsTiming,
-        refreshRaceDelay: Duration
+        now: @escaping @Sendable () -> Date
     ) {
         self.configuration = configuration
         self.tokenStore = tokenStore
         self.session = session
         self.timing = timing
-        self.refresher = TokenRefresher(tokenStore: tokenStore, onSignedOut: onSignedOut, raceDelay: refreshRaceDelay)
+        self.now = now
+        oauth = CoperaOAuthHTTP(configuration: configuration, session: session, now: now)
+        refresher = TokenRefresher(tokenStore: tokenStore, oauth: oauth, onSignedOut: onSignedOut, now: now)
     }
 
     public var isSignedIn: Bool { storedTokens() != nil }
 
     public func storedTokens() -> AuthTokens? {
         try? tokenStore.load()
-    }
-
-    // MARK: Auth
-
-    public func register(_ request: APIRegisterRequest) async throws -> APIAuthSession {
-        let response: APIAuthSession = try await send(.json("POST", "auth/register", body: request), auth: false)
-        try tokenStore.save(response.tokens)
-        return response
-    }
-
-    public func login(_ request: APILoginRequest) async throws -> APIAuthSession {
-        let response: APIAuthSession = try await send(.json("POST", "auth/login", body: request), auth: false)
-        try tokenStore.save(response.tokens)
-        return response
-    }
-
-    /// Signs this device out server-side (best effort), then clears the tokens.
-    public func logout() async throws {
-        if storedTokens() != nil {
-            try? await sendEmpty(Request(method: "POST", path: "auth/logout"))
-        }
-        try tokenStore.clear()
-    }
-
-    public func changePassword(current: String, new: String) async throws {
-        struct Body: Encodable { var currentPassword: String; var newPassword: String }
-        try await sendEmpty(.json("PUT", "auth/password", body: Body(currentPassword: current, newPassword: new)))
     }
 
     // MARK: Transport
@@ -100,12 +74,12 @@ public final class APIClient: TermioAPI {
         var urlRequest = request.urlRequest(baseURL: baseURL)
         guard auth else { return try await execute(urlRequest) }
 
-        guard let tokens = try tokenStore.load() else { throw APIClientError.notSignedIn }
+        let tokens = try await refresher.validTokens()
         urlRequest.setValue("Bearer \(tokens.accessToken)", forHTTPHeaderField: "Authorization")
         do {
             return try await execute(urlRequest)
         } catch let error as APIError where error.status == 401 {
-            let refreshed = try await refresher.refresh(after: tokens.accessToken, client: self)
+            let refreshed = try await refresher.refresh(after: tokens.accessToken)
             urlRequest.setValue("Bearer \(refreshed.accessToken)", forHTTPHeaderField: "Authorization")
             return try await execute(urlRequest)
         }
@@ -131,16 +105,6 @@ public final class APIClient: TermioAPI {
             )
         }
         return data
-    }
-
-    /// `POST /auth/refresh` without touching the store.
-    func postRefresh(refreshToken: String) async throws -> AuthTokens {
-        struct Body: Encodable { var refreshToken: String }
-        let response: APIAuthSession = try await send(
-            .json("POST", "auth/refresh", body: Body(refreshToken: refreshToken)),
-            auth: false
-        )
-        return response.tokens
     }
 }
 
@@ -169,9 +133,15 @@ struct Request: Sendable {
     }
 
     func urlRequest(baseURL: URL) -> URLRequest {
-        var url = baseURL.appending(path: path)
-        if !query.isEmpty { url.append(queryItems: query) }
-        var request = URLRequest(url: url)
+        // `path` segments are already percent-escaped (`segment`): append them as is, or `%`
+        // would be escaped a second time.
+        var components = URLComponents(url: baseURL, resolvingAgainstBaseURL: false) ?? URLComponents()
+        components.percentEncodedPath += "/" + path
+        if !query.isEmpty {
+            // Strict escaping: `+` in a search must not read as a space on the server.
+            components.percentEncodedQueryItems = query.map { URLQueryItem(name: $0.name, value: $0.value.map(FormEncoding.escape)) }
+        }
+        var request = URLRequest(url: components.url ?? baseURL)
         request.httpMethod = method
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         for (name, value) in headers { request.setValue(value, forHTTPHeaderField: name) }
@@ -180,51 +150,5 @@ struct Request: Sendable {
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         }
         return request
-    }
-}
-
-/// Single-flight token refresh shared by every request and the SSE stream.
-actor TokenRefresher {
-    private let tokenStore: any TokenStore
-    private let onSignedOut: (@Sendable () -> Void)?
-    private let raceDelay: Duration
-    private var inFlight: Task<AuthTokens, any Error>?
-
-    /// How many times a `REFRESH_RACE` re-reads the store before giving up.
-    static let raceRereads = 3
-
-    init(tokenStore: any TokenStore, onSignedOut: (@Sendable () -> Void)?, raceDelay: Duration) {
-        self.tokenStore = tokenStore
-        self.onSignedOut = onSignedOut
-        self.raceDelay = raceDelay
-    }
-
-    /// Returns tokens newer than `staleAccessToken`, refreshing if nobody has yet.
-    func refresh(after staleAccessToken: String?, client: APIClient) async throws -> AuthTokens {
-        if let inFlight { return try await inFlight.value }
-        let task = Task { [tokenStore, onSignedOut, raceDelay] in
-            guard let current = try tokenStore.load() else { throw APIClientError.notSignedIn }
-            // An earlier refresh already rotated the tokens.
-            if let staleAccessToken, current.accessToken != staleAccessToken { return current }
-            do {
-                let fresh = try await client.postRefresh(refreshToken: current.refreshToken)
-                try tokenStore.save(fresh)
-                return fresh
-            } catch let error as APIError where error.code == .refreshRace {
-                // A concurrent caller rotated this refresh token: use what it stored.
-                for attempt in 0...Self.raceRereads {
-                    if attempt > 0 { try await Task.sleep(for: raceDelay) }
-                    if let newer = try tokenStore.load(), newer.refreshToken != current.refreshToken { return newer }
-                }
-                throw error
-            } catch let error as APIError where error.status == 401 || error.status == 403 {
-                try? tokenStore.clear()
-                onSignedOut?()
-                throw APIClientError.notSignedIn
-            }
-        }
-        inFlight = task
-        defer { inFlight = nil }
-        return try await task.value
     }
 }

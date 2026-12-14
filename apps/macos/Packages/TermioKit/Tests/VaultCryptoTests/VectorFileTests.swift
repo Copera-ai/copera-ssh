@@ -25,7 +25,9 @@ import Testing
 
     @Test func everySealLabelHasAVector() throws {
         let labels = try VectorFile.load("seal").filter { $0.op == "seal" }.map { try $0.string("label") }
-        #expect(Set(labels) == Set(Seal.Label.allCases.map(\.rawValue)))
+        // `pin-tofu` (v1 rev 2) has its own file so that seal.json stays byte-identical.
+        let tofuSeals = try VectorFile.load("pin-tofu").contains { try $0.op == "seal" && $0.string("kind") == "tofu" }
+        #expect(Set(labels).union(tofuSeals ? ["pin-tofu"] : []) == Set(Seal.Label.allCases.map(\.rawValue)))
     }
 
     @Test func everyFileHasPositiveAndNegativeCases() throws {

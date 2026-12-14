@@ -2,19 +2,38 @@ import APIKit
 import Foundation
 import Synchronization
 
-/// One client of a ``FakeServer``: its own tokens (one device), an offline switch and call counts.
+/// One client of a ``FakeServer``: its own tokens (one device), the Copera member its simulated
+/// browser signs in as, an offline switch and call counts.
 final class FakeAPI: TermioAPI {
     let server: FakeServer
     private let tokens = Mutex<AuthTokens?>(nil)
+    private let sso: Mutex<String?>
     private let offline = Mutex(false)
     private let eventsMuted = Mutex(false)
     private let counts = Mutex<[String: Int]>([:])
 
-    init(server: FakeServer) {
+    /// `email`: who completes the Copera consent page on ``signIn(timeout:openURL:)``.
+    init(server: FakeServer, email: String? = nil) {
         self.server = server
+        sso = Mutex(email)
     }
 
     // MARK: Test hooks
+
+    /// The member the next browser sign-in picks (nil = the user denies consent).
+    var ssoEmail: String? {
+        get { sso.withLock { $0 } }
+        set { sso.withLock { $0 = newValue } }
+    }
+
+    /// The live grant of the stored tokens, as the server sees it (nil when signed out or dead).
+    func currentGrant() async -> FakeGrant? { try? await server.grant(tokens.withLock { $0?.accessToken }) }
+
+    /// The signed-in member id (server side).
+    func memberId() async -> String? { await currentGrant()?.userId }
+
+    /// The device bound to the current grant (server side).
+    func deviceId() async -> String? { await currentGrant()?.deviceId }
 
     /// Every call throws `APIClientError.transport("offline")`; SSE delivers nothing.
     func setOffline(_ value: Bool) { offline.withLock { $0 = value } }
@@ -36,61 +55,69 @@ final class FakeAPI: TermioAPI {
         if isOffline { throw APIClientError.transport("offline") }
     }
 
-    private func caller(_ name: String = #function) async throws -> Caller {
+    /// Like the real client: a dead grant clears the stored tokens and throws `notSignedIn`.
+    private func authenticated<T: Sendable>(
+        _ name: String, _ check: @Sendable (FakeServer, String?) async throws -> T
+    ) async throws -> T {
         try online(name)
-        return try await server.authenticate(tokens.withLock { $0?.accessToken })
-    }
-
-    private func store(_ session: APIAuthSession) -> APIAuthSession {
-        tokens.withLock {
-            $0 = AuthTokens(
-                accessToken: session.accessToken, refreshToken: session.refreshToken, deviceId: session.deviceId, userId: session.user.id
-            )
+        let token = tokens.withLock { $0?.accessToken }
+        do {
+            return try await check(server, token)
+        } catch APIClientError.notSignedIn {
+            tokens.withLock { if $0?.accessToken == token { $0 = nil } }
+            throw APIClientError.notSignedIn
         }
-        return session
     }
 
-    // MARK: Auth
+    private func caller(_ name: String = #function) async throws -> Caller {
+        try await authenticated(name) { try await $0.authenticate($1) }
+    }
 
-    func register(_ request: APIRegisterRequest) async throws -> APIAuthSession {
+    // MARK: Sign in
+
+    /// Simulates the browser: no URL is opened; the server issues a grant for ``ssoEmail``.
+    func signIn(timeout: Duration, openURL: @escaping @Sendable (URL) async -> Bool) async throws -> CoperaAccount? {
         try online(#function)
-        return try await store(server.register(request))
+        guard let email = ssoEmail else { throw CoperaOAuthError.denied("access_denied") }
+        let (issued, account) = await server.issueGrant(email: email)
+        tokens.withLock { $0 = issued }
+        return account
     }
 
-    func login(_ request: APILoginRequest) async throws -> APIAuthSession {
-        try online(#function)
-        return try await store(server.login(request))
+    func adoptTokens(accessToken: String, refreshToken: String, expiresIn: TimeInterval) throws {
+        tokens.withLock {
+            $0 = AuthTokens(accessToken: accessToken, refreshToken: refreshToken, expiresAt: Date().addingTimeInterval(expiresIn))
+        }
     }
 
-    func logout() async throws {
+    /// `DELETE /devices/current` (best effort: skipped offline), then forgets the tokens.
+    func signOut() async {
         let current = tokens.withLock { value in
             defer { value = nil }
             return value
         }
-        try online(#function)
-        guard let current, let caller = try? await server.authenticate(current.accessToken) else { return }
-        await server.removeDevice(caller.deviceId)
-    }
-
-    func changePassword(current: String, new: String) async throws {
-        try await server.changePassword(caller(), current: current)
+        counts.withLock { $0[#function, default: 0] += 1 }
+        guard let current, !isOffline else { return }
+        await server.signOutCurrent(current.accessToken)
     }
 
     var isSignedIn: Bool { tokens.withLock { $0 != nil } }
 
     func storedTokens() -> AuthTokens? { tokens.withLock { $0 } }
 
-    // MARK: Me and devices
+    // MARK: Session and devices
 
-    func me() async throws -> APIUser {
-        let caller = try await caller()
-        return await server.apiUser(caller.userId)
+    func currentSession() async throws -> APISession {
+        try await authenticated(#function) { try await $0.session($1) }
     }
 
-    func updateMe(name: String) async throws -> APIUser { try await server.updateMe(caller(), name: name) }
+    func bindDevice(_ body: APIBindDeviceRequest) async throws -> APIDevice {
+        try await authenticated(#function) { try await $0.bindDevice($1, body) }
+    }
+
     func devices() async throws -> [APIDevice] { try await server.listDevices(caller()) }
     func deleteDevice(id: String) async throws { try await server.deleteDevice(caller(), id: id) }
-    func signOutAllDevices() async throws -> Int { try await server.signOutAll(caller()) }
+    func signOutOtherDevices() async throws { try await server.signOutOthers(caller()) }
 
     // MARK: Keys
 
@@ -146,54 +173,90 @@ final class FakeAPI: TermioAPI {
 
     func renameVault(id: String, name: String) async throws -> APIVault { try await server.renameVault(caller(), id: id, name: name) }
     func deleteVault(id: String, proof: Data) async throws { try await server.deleteVault(caller(), id: id, proof: proof) }
-    func members(vaultId: String) async throws -> [APIMember] { try await server.members(caller(), vaultId: vaultId) }
-
-    func setRole(vaultId: String, userId: String, role: APIRole) async throws -> APIMember {
-        try await server.setRole(caller(), vaultId: vaultId, userId: userId, role: role)
-    }
-
-    func removeMember(vaultId: String, userId: String) async throws {
-        try await server.removeMember(caller(), vaultId: vaultId, userId: userId)
-    }
-
-    func leaveVault(vaultId: String) async throws { try await server.leaveVault(caller(), vaultId: vaultId) }
-
-    func grantMember(vaultId: String, userId: String, _ body: APIGrantMemberRequest, proof: Data) async throws -> APIMember {
-        try await server.grantMember(caller(), vaultId: vaultId, userId: userId, body, proof: proof)
-    }
-
-    func putOwnerPin(vaultId: String, ownerPin: String, proof: Data) async throws -> APIMember {
-        try await server.putOwnerPin(caller(), vaultId: vaultId, ownerPin: ownerPin, proof: proof)
-    }
-
     func rotateVault(vaultId: String, _ body: APIRotateVaultRequest, proof: Data) async throws -> APIRotateVaultResponse {
         try await server.rotateVault(caller(), vaultId: vaultId, body, proof: proof)
     }
 
-    // MARK: Invitations
-
-    func createInvite(vaultId: String, email: String, role: APIRole) async throws -> APIInvitation {
-        try await server.createInvite(caller(), vaultId: vaultId, email: email, role: role)
+    func transferOwnership(vaultId: String, to userId: String, proof: Data) async throws -> APIVault {
+        try await server.transferOwnership(caller(), vaultId: vaultId, to: userId, proof: proof)
     }
 
-    func invites() async throws -> APIInvites { try await server.listInvites(caller()) }
-    func invite(id: String) async throws -> APIInvitation { try await server.invite(caller(), id: id) }
+    // MARK: Access
 
-    func acceptInvite(id: String, commitment: String) async throws -> APIInvitation {
-        try await server.acceptInvite(caller(), id: id, commitment: commitment)
+    func access(vaultId: String) async throws -> [APIAccessEntry] { try await server.listAccess(caller(), vaultId: vaultId) }
+
+    func putAccess(vaultId: String, _ body: APIPutAccessRequest, proof: Data) async throws -> APIAccessEntry {
+        try await server.putAccess(caller(), vaultId: vaultId, body, proof: proof)
     }
 
-    func respondInvite(id: String, nonce: String) async throws -> APIInvitation {
-        try await server.respondInvite(caller(), id: id, nonce: nonce)
+    func updateAccess(
+        vaultId: String, principalType: APIPrincipalType, principalId: String, role: APIRole, proof: Data
+    ) async throws -> APIAccessEntry {
+        try await server.updateAccess(caller(), vaultId: vaultId, type: principalType, id: principalId, role: role, proof: proof)
     }
 
-    func revealInvite(id: String, nonce: String) async throws -> APIInvitation {
-        try await server.revealInvite(caller(), id: id, nonce: nonce)
+    func deleteAccess(vaultId: String, principalType: APIPrincipalType, principalId: String) async throws {
+        try await server.deleteAccess(caller(), vaultId: vaultId, type: principalType, id: principalId)
     }
 
-    func restartInvite(id: String) async throws -> APIInvitation { try await server.restartInvite(caller(), id: id) }
-    func declineInvite(id: String) async throws -> APIInvitation { try await server.closeInvite(caller(), id: id, as: .declined) }
-    func cancelInvite(id: String) async throws -> APIInvitation { try await server.closeInvite(caller(), id: id, as: .cancelled) }
+    // MARK: Members, grants, pins
+
+    func members(vaultId: String) async throws -> [APIMember] { try await server.members(caller(), vaultId: vaultId) }
+
+    func grantMember(vaultId: String, userId: String, grant: APIVaultGrant, proof: Data) async throws -> APIMember {
+        try await server.grantMember(caller(), vaultId: vaultId, userId: userId, grant: grant, proof: proof)
+    }
+
+    func putPin(vaultId: String, subjectId: String, kind: APIPinKind, pin: String, proof: Data) async throws -> APIPin {
+        try await server.putPin(caller(), vaultId: vaultId, subjectId: subjectId, kind: kind, pin: pin, proof: proof)
+    }
+
+    func leaveVault(vaultId: String) async throws { try await server.leaveVault(caller(), vaultId: vaultId) }
+
+    // MARK: Directory
+
+    func directoryMembers(query: String?, cursor: String?, limit: Int?) async throws -> APIPage<APIDirectoryMember> {
+        try await server.directoryMembers(caller(), query: query, cursor: cursor, limit: limit)
+    }
+
+    func directoryTeams(query: String?, cursor: String?, limit: Int?) async throws -> APIPage<APIDirectoryTeam> {
+        try await server.directoryTeams(caller(), query: query, cursor: cursor, limit: limit)
+    }
+
+    // MARK: Verifications
+
+    func createVerification(vaultId: String, userId: String) async throws -> APIVerification {
+        try await server.createVerification(caller(), vaultId: vaultId, userId: userId)
+    }
+
+    func verifications() async throws -> APIVerifications { try await server.listVerifications(caller()) }
+    func verification(id: String) async throws -> APIVerification { try await server.verification(caller(), id: id) }
+
+    func acceptVerification(id: String, commitment: String) async throws -> APIVerification {
+        try await server.acceptVerification(caller(), id: id, commitment: commitment)
+    }
+
+    func respondVerification(id: String, round: Int, nonce: String) async throws -> APIVerification {
+        try await server.respondVerification(caller(), id: id, round: round, nonce: nonce)
+    }
+
+    func revealVerification(id: String, round: Int, nonce: String) async throws -> APIVerification {
+        try await server.revealVerification(caller(), id: id, round: round, nonce: nonce)
+    }
+
+    func confirmVerification(id: String, round: Int, pin: String, proof: Data) async throws -> APIVerification {
+        try await server.confirmVerification(caller(), id: id, round: round, pin: pin, proof: proof)
+    }
+
+    func restartVerification(id: String) async throws -> APIVerification { try await server.restartVerification(caller(), id: id) }
+
+    func declineVerification(id: String) async throws -> APIVerification {
+        try await server.closeVerification(caller(), id: id, as: .declined)
+    }
+
+    func cancelVerification(id: String) async throws -> APIVerification {
+        try await server.closeVerification(caller(), id: id, as: .cancelled)
+    }
 
     // MARK: Items
 
@@ -215,8 +278,19 @@ final class FakeAPI: TermioAPI {
 
     // MARK: SSE
 
+    /// Resolves the grant's member and device on the server first (the stream finishes when the
+    /// grant is dead or unbound, like the real client's `notSignedIn` stop).
     func syncEvents() -> AsyncStream<SyncEvent> {
-        guard let tokens = storedTokens() else { return AsyncStream { $0.finish() } }
-        return server.hub.subscribe(userId: tokens.userId, deviceId: tokens.deviceId) { [weak self] in !(self?.hearsEvents ?? false) }
+        let token = storedTokens()?.accessToken
+        let (stream, continuation) = AsyncStream.makeStream(of: SyncEvent.self, bufferingPolicy: .bufferingNewest(64))
+        let isMuted: @Sendable () -> Bool = { [weak self] in !(self?.hearsEvents ?? false) }
+        let task = Task { [server] in
+            guard let caller = try? await server.authenticate(token) else { return continuation.finish() }
+            let events = server.hub.subscribe(userId: caller.userId, deviceId: caller.deviceId, isOffline: isMuted)
+            for await event in events { continuation.yield(event) }
+            continuation.finish()
+        }
+        continuation.onTermination = { _ in task.cancel() }
+        return stream
     }
 }

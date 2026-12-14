@@ -9,6 +9,7 @@ enum VectorGenerator {
         ("hkdf", hkdf), ("seal", seal), ("recovery", recovery), ("identity", identity),
         ("device-grant", deviceGrant), ("pairing", pairing), ("vault-grant", vaultGrant),
         ("pin", pin), ("invitation", invitation), ("item", item), ("rotation", rotation),
+        ("pin-tofu", pinTofu),
     ]
 
     static func hkdf() throws -> JSONValue {

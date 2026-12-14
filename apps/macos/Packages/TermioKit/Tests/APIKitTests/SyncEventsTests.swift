@@ -1,5 +1,6 @@
 @testable import APIKit
 import Foundation
+import Synchronization
 import Testing
 
 @Suite struct ServerSentEventParserTests {
@@ -18,7 +19,7 @@ import Testing
     }
 
     @Test func eventWithoutDataIsNotDispatched() {
-        #expect(parse("event: vault\n\nevent: invite\ndata: {}\n\n") == [ServerSentEvent(event: "invite", data: "{}")])
+        #expect(parse("event: vault\n\nevent: verification\ndata: {}\n\n") == [ServerSentEvent(event: "verification", data: "{}")])
     }
 
     @Test func leadingBOMIsSkipped() {
@@ -53,6 +54,8 @@ event: membership\ndata: {"vaultId":"v1","reason":"something-new","userId":null}
 event: mystery\ndata: {}\n\n\
 event: vault\ndata: not json\n\n\
 event: invite\ndata: {"id":"i1","vaultId":"v1","status":"revealed"}\n\n\
+event: verification\ndata: {"id":"x1","vaultId":"v1","status":"revealed"}\n\n\
+event: verification\ndata: {"id":"x1","vaultId":"v1","status":"revealed","round":3}\n\n\
 event: pairing\ndata: \(pairingJSON)\n\n
 """
 
@@ -87,13 +90,13 @@ private func collect(_ stream: AsyncStream<SyncEvent>, count: Int) async -> [Syn
             .vault(vaultId: "v1", changeSeq: 12),
             .membership(vaultId: "v1", reason: .memberAdded, userId: "u2"),
             .membership(vaultId: "v1", reason: .unknown, userId: nil),
-            .invite(id: "i1", vaultId: "v1", status: .revealed),
+            .verification(id: "x1", vaultId: "v1", status: .revealed, round: 3),
             .pairing(pairing),
             .disconnected,
             .connected,
             .vault(vaultId: "v1", changeSeq: 12),
         ])
-        #expect(server.requests(path: "sync/events").count >= 2)
+        #expect(server.requests(path: "events").count >= 2)
     }
 
     @Test func idleStreamIsDroppedAndReopened() async throws {
@@ -110,27 +113,27 @@ private func collect(_ stream: AsyncStream<SyncEvent>, count: Int) async -> [Syn
     @Test func unauthorizedRefreshesThenReconnects() async throws {
         let server = MockServer { request in
             switch request.path {
-            case "/api/auth/refresh":
-                return json(request, sessionJSON(access: "a2", refresh: "r2"))
-            case "/api/sync/events" where request.bearer == "a2":
+            case "/oauth/token":
+                return json(request, tokenJSON(access: "a2", refresh: "r2"))
+            case "/events" where request.bearer == "a2":
                 return sse(request, "event: vault\ndata: {\"vaultId\":\"v1\",\"changeSeq\":3}\n\n", keepOpen: true)
             default:
-                return apiError(request, status: 401, code: "SESSION_EXPIRED")
+                return apiError(request, status: 401, code: "UNAUTHORIZED")
             }
         }
         let client = server.client(store: InMemoryTokenStore(tokens("a1", "r1")))
         let events = await collect(client.syncEvents(), count: 2)
         #expect(events == [.connected, .vault(vaultId: "v1", changeSeq: 3)])
-        #expect(server.requests(path: "auth/refresh").count == 1)
+        #expect(server.oauthRequests("token").count == 1)
     }
 
     @Test func finishesWhenRefreshIsRejected() async throws {
         let signedOut = Counter()
         let store = InMemoryTokenStore(tokens("a1", "r1"))
         let server = MockServer { request in
-            request.path == "/api/auth/refresh"
-                ? apiError(request, status: 401, code: "INVALID_SESSION")
-                : apiError(request, status: 401, code: "INVALID_SESSION")
+            request.path == "/oauth/token"
+                ? apiError(request, status: 400, code: "INVALID_GRANT")
+                : apiError(request, status: 401, code: "UNAUTHORIZED")
         }
         let client = server.client(store: store) { signedOut.increment() }
         let events = await collect(client.syncEvents(), count: 100)
@@ -142,7 +145,7 @@ private func collect(_ stream: AsyncStream<SyncEvent>, count: Int) async -> [Syn
     @Test func finishesWhenSignedOutOrUnconfigured() async {
         let server = MockServer { request in sse(request, "") }
         #expect(await collect(server.client(store: InMemoryTokenStore()).syncEvents(), count: 10).isEmpty)
-        let unconfigured = APIClient(configuration: APIConfiguration(baseURL: nil), tokenStore: InMemoryTokenStore(tokens("a", "r")))
+        let unconfigured = APIClient(configuration: APIConfiguration(origin: nil), tokenStore: InMemoryTokenStore(tokens("a", "r")))
         #expect(await collect(unconfigured.syncEvents(), count: 10).isEmpty)
         #expect(server.requests.isEmpty)
     }
@@ -157,5 +160,38 @@ private func collect(_ stream: AsyncStream<SyncEvent>, count: Int) async -> [Syn
         let events = await collect(client.syncEvents(), count: 2)
         #expect(events == [.connected, .vault(vaultId: "v1", changeSeq: 9)])
         #expect(attempts.count == 3)
+    }
+
+    /// The server may close a stream at once (e.g. more than 10 open for this member): reconnects
+    /// keep backing off instead of retrying every `initialBackoff`.
+    @Test func streamsClosedAtOnceKeepBackingOff() async throws {
+        let opened = Mutex<[ContinuousClock.Instant]>([])
+        let server = MockServer { request in
+            opened.withLock { $0.append(.now) }
+            return sse(request, "")
+        }
+        let client = server.client(store: InMemoryTokenStore(tokens("a1", "r1")))
+        let events = await collect(client.syncEvents(), count: 10) // 5 × connected/disconnected
+        #expect(events.count == 10)
+        let times = opened.withLock { $0 }
+        try #require(times.count >= 5)
+        // .fast: 10 ms doubling to 40 ms. Without backoff every gap would stay near 10 ms.
+        #expect(times[4] - times[3] >= .milliseconds(35))
+        #expect(times[4] - times[0] >= .milliseconds(100))
+    }
+
+    @Test func refusedStreamHonoursRetryAfter() async throws {
+        let opened = Mutex<[ContinuousClock.Instant]>([])
+        let server = MockServer { request in
+            let count = opened.withLock { $0.append(.now); return $0.count }
+            if count == 1 { return apiError(request, status: 429, code: "RATE_LIMITED", headers: ["Retry-After": "1"]) }
+            return sse(request, "event: vault\ndata: {\"vaultId\":\"v1\",\"changeSeq\":4}\n\n", keepOpen: true)
+        }
+        let client = server.client(store: InMemoryTokenStore(tokens("a1", "r1")))
+        let events = await collect(client.syncEvents(), count: 2)
+        #expect(events == [.connected, .vault(vaultId: "v1", changeSeq: 4)])
+        let times = opened.withLock { $0 }
+        try #require(times.count == 2)
+        #expect(times[1] - times[0] >= .milliseconds(950))
     }
 }

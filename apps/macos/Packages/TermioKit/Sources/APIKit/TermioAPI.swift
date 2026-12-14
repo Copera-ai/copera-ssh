@@ -1,6 +1,6 @@
 import Foundation
 
-/// One `/sync/events` notification (`docs/api.md`, "SSE").
+/// One `/events` notification (`docs/api.md`, "SSE").
 public enum SyncEvent: Sendable, Equatable {
     /// The stream opened (HTTP 200).
     case connected
@@ -10,32 +10,38 @@ public enum SyncEvent: Sendable, Equatable {
     case vault(vaultId: String, changeSeq: Int)
     /// Vault metadata or membership changed: refetch `GET /vaults`.
     case membership(vaultId: String, reason: APIMembershipReason, userId: String?)
-    /// An invitation the caller is party to changed.
-    case invite(id: String, vaultId: String, status: APIInvitationStatus)
+    /// A verification the caller is party to changed.
+    case verification(id: String, vaultId: String, status: APIVerificationStatus, round: Int)
     /// A pairing request of the account changed.
     case pairing(APIPairingRequest)
 }
 
-/// The Termio HTTP API. ``APIClient`` conforms; tests write fakes against it.
+/// The Copera SSH sync API. ``APIClient`` conforms; tests write fakes against it.
 /// ✱ routes take `proof` (raw ownerProof bytes), sent as `X-Key-Proof: b64url(proof)`.
 public protocol TermioAPI: Sendable {
-    // MARK: Auth (register/login store tokens; logout clears them even if the call fails)
+    // MARK: Sign in (Copera OAuth; tokens live in the client's ``TokenStore``)
 
-    func register(_ request: APIRegisterRequest) async throws -> APIAuthSession
-    func login(_ request: APILoginRequest) async throws -> APIAuthSession
-    func logout() async throws
-    func changePassword(current: String, new: String) async throws
+    /// Browser sign-in (code + PKCE, loopback redirect); stores the grant on success.
+    @discardableResult
+    func signIn(timeout: Duration, openURL: @escaping @Sendable (URL) async -> Bool) async throws -> CoperaAccount?
+    /// Stores tokens minted elsewhere (DEBUG `acct token`, local dev tokens).
+    func adoptTokens(accessToken: String, refreshToken: String, expiresIn: TimeInterval) throws
+    /// `DELETE /devices/current` + `POST /oauth/revoke` (best effort), then forgets the tokens.
+    func signOut() async
     var isSignedIn: Bool { get }
     /// `nil` when signed out. Never log the result.
     func storedTokens() -> AuthTokens?
 
-    // MARK: Me and devices
+    // MARK: Session and devices
 
-    func me() async throws -> APIUser
-    func updateMe(name: String) async throws -> APIUser
+    func currentSession() async throws -> APISession
+    /// `POST /devices`: binds this grant to a (new or re-bound) device.
+    func bindDevice(_ body: APIBindDeviceRequest) async throws -> APIDevice
     func devices() async throws -> [APIDevice]
+    /// Also revokes that device's OAuth grant.
     func deleteDevice(id: String) async throws
-    func signOutAllDevices() async throws -> Int
+    /// Revokes the grants of every other device of this member (devices and key grants stay).
+    func signOutOtherDevices() async throws
 
     // MARK: Keys
 
@@ -57,32 +63,50 @@ public protocol TermioAPI: Sendable {
     func approvePairing(id: String, wrap: String, proof: Data) async throws -> APIPairingRequest
     func denyPairing(id: String) async throws -> APIPairingRequest
 
-    // MARK: Vaults and members
+    // MARK: Vaults (`docs/api-sharing.md`)
 
     func vaults() async throws -> [APIVault]
     func vault(id: String) async throws -> APIVault
     func createVault(_ body: APICreateVaultRequest, proof: Data) async throws -> APIVault
     func renameVault(id: String, name: String) async throws -> APIVault
     func deleteVault(id: String, proof: Data) async throws
-    func members(vaultId: String) async throws -> [APIMember]
-    func setRole(vaultId: String, userId: String, role: APIRole) async throws -> APIMember
-    func removeMember(vaultId: String, userId: String) async throws
-    func leaveVault(vaultId: String) async throws
-    func grantMember(vaultId: String, userId: String, _ body: APIGrantMemberRequest, proof: Data) async throws -> APIMember
-    func putOwnerPin(vaultId: String, ownerPin: String, proof: Data) async throws -> APIMember
     func rotateVault(vaultId: String, _ body: APIRotateVaultRequest, proof: Data) async throws -> APIRotateVaultResponse
+    func transferOwnership(vaultId: String, to userId: String, proof: Data) async throws -> APIVault
 
-    // MARK: Invitations
+    // MARK: Access principals
 
-    func createInvite(vaultId: String, email: String, role: APIRole) async throws -> APIInvitation
-    func invites() async throws -> APIInvites
-    func invite(id: String) async throws -> APIInvitation
-    func acceptInvite(id: String, commitment: String) async throws -> APIInvitation
-    func respondInvite(id: String, nonce: String) async throws -> APIInvitation
-    func revealInvite(id: String, nonce: String) async throws -> APIInvitation
-    func restartInvite(id: String) async throws -> APIInvitation
-    func declineInvite(id: String) async throws -> APIInvitation
-    func cancelInvite(id: String) async throws -> APIInvitation
+    func access(vaultId: String) async throws -> [APIAccessEntry]
+    func putAccess(vaultId: String, _ body: APIPutAccessRequest, proof: Data) async throws -> APIAccessEntry
+    func updateAccess(
+        vaultId: String, principalType: APIPrincipalType, principalId: String, role: APIRole, proof: Data
+    ) async throws -> APIAccessEntry
+    func deleteAccess(vaultId: String, principalType: APIPrincipalType, principalId: String) async throws
+
+    // MARK: Members, grants, pins
+
+    func members(vaultId: String) async throws -> [APIMember]
+    func grantMember(vaultId: String, userId: String, grant: APIVaultGrant, proof: Data) async throws -> APIMember
+    func putPin(vaultId: String, subjectId: String, kind: APIPinKind, pin: String, proof: Data) async throws -> APIPin
+    func leaveVault(vaultId: String) async throws
+
+    // MARK: Directory (cursor paged)
+
+    func directoryMembers(query: String?, cursor: String?, limit: Int?) async throws -> APIPage<APIDirectoryMember>
+    func directoryTeams(query: String?, cursor: String?, limit: Int?) async throws -> APIPage<APIDirectoryTeam>
+
+    // MARK: Verifications (optional security code)
+
+    func createVerification(vaultId: String, userId: String) async throws -> APIVerification
+    func verifications() async throws -> APIVerifications
+    func verification(id: String) async throws -> APIVerification
+    func acceptVerification(id: String, commitment: String) async throws -> APIVerification
+    func respondVerification(id: String, round: Int, nonce: String) async throws -> APIVerification
+    func revealVerification(id: String, round: Int, nonce: String) async throws -> APIVerification
+    /// ✱ Stores the caller's `verified` pin about the other party.
+    func confirmVerification(id: String, round: Int, pin: String, proof: Data) async throws -> APIVerification
+    func restartVerification(id: String) async throws -> APIVerification
+    func declineVerification(id: String) async throws -> APIVerification
+    func cancelVerification(id: String) async throws -> APIVerification
 
     // MARK: Items
 
@@ -93,7 +117,20 @@ public protocol TermioAPI: Sendable {
 
     // MARK: SSE
 
-    /// `/sync/events`, reconnecting until the consumer stops iterating or the
+    /// `/events`, reconnecting until the consumer stops iterating or the
     /// session is gone (the stream then finishes).
     func syncEvents() -> AsyncStream<SyncEvent>
+}
+
+extension TermioAPI {
+    /// ``signIn(timeout:openURL:)`` with ``CoperaOAuth/attemptTimeout``.
+    @discardableResult
+    public func signIn(openURL: @escaping @Sendable (URL) async -> Bool) async throws -> CoperaAccount? {
+        try await signIn(timeout: CoperaOAuth.attemptTimeout, openURL: openURL)
+    }
+
+    /// ``adoptTokens(accessToken:refreshToken:expiresIn:)`` with Copera's 1 h access lifetime.
+    public func adoptTokens(accessToken: String, refreshToken: String) throws {
+        try adoptTokens(accessToken: accessToken, refreshToken: refreshToken, expiresIn: 3600)
+    }
 }

@@ -11,7 +11,7 @@ extension SyncedVaultRepository {
     func pull(_ vault: VaultID) async throws {
         guard let runtime = runtimes[vault], !runtime.removed, runtime.currentKey != nil else { return }
         switch runtime.phase {
-        case .waitingForVerification, .keyRolledBack: return
+        case .waitingForAccess, .granterKeyChanged, .keyRolledBack: return
         case .waitingForKey: break
         default: setPhase(vault, .syncing)
         }
@@ -43,9 +43,10 @@ extension SyncedVaultRepository {
     /// `GET /vaults/:id` and opens a newer grant if there is one (§6.4, §9.3).
     func refreshVaultInfo(_ vault: VaultID) async throws {
         let info = try await api.vault(id: vault.rawValue)
+        let block = try await grantBlock(for: info)
         guard var runtime = runtimes[vault] else { return }
         runtime.info = info
-        acceptCurrentGrant(&runtime)
+        acceptCurrentGrant(&runtime, block: block)
         runtimes[vault] = runtime
         persist(vault)
         rebuildSnapshot(vault)

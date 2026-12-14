@@ -7,9 +7,10 @@ public enum VaultCrypto {
     /// Protocol constant: never changes with branding.
     public static let labelPrefix = "termio/v1/"
 
-    /// Bundle id the keychain service is derived from. Protocol constant: never changes with
-    /// branding (renaming the app must not orphan existing keychain items).
-    public static let bundleIdentifier = "dev.christiancuri.Termio"
+    /// Bundle id the keychain service is derived from. Protocol constant, frozen from the first
+    /// Copera SSH release: never changes with branding (renaming the app must not orphan
+    /// existing keychain items).
+    public static let bundleIdentifier = "ai.copera.ssh"
 
     /// Keychain service of the MK and device key items. Protocol constant.
     public static let keychainService = bundleIdentifier + ".keys"

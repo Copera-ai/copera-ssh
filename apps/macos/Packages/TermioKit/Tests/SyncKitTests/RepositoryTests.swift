@@ -169,9 +169,10 @@ import Testing
     @Test func membersAndRolesAreOwnerChecked() async throws {
         let server = FakeServer()
         let (device, _) = try await Harness.account(server, email: "owner@example.com")
+        let (_, otherId) = try await SharedSetup.person(server, "other@example.com")
         let personal = try await device.vault()
-        await #expect(throws: APIError.self) {
-            _ = try await device.repo.invite(email: "owner@example.com", role: .editor, to: personal.id)
+        await #expect(throws: FakeServer.fail(400, .personalVault)) {
+            try await device.repo.addAccess(.user, id: otherId, role: .editor, to: personal.id)
         }
         let team = try await device.repo.createSharedVault(name: "Team")
         let members = try await device.repo.members(of: team.id)

@@ -97,6 +97,7 @@ extension SyncedVaultRepository {
                 for vault in dirty.sorted(by: { $0.rawValue < $1.rawValue }) { try await pull(vault) }
                 try await pushOutbox()
                 try await rotatePendingVaults()
+                try await grantPendingMembers()
                 for vault in runtimes.keys where runtimes[vault]?.removed == false {
                     if case .syncing = runtimes[vault]?.phase { setPhase(vault, .synced) }
                     if case .offline = runtimes[vault]?.phase { setPhase(vault, .synced) }
@@ -128,7 +129,7 @@ extension SyncedVaultRepository {
             engine.wantsRefresh = true
             for vault in runtimes.keys where runtimes[vault]?.removed == false {
                 switch runtimes[vault]?.phase {
-                case .waitingForKey, .waitingForVerification, .keyRolledBack: break
+                case .waitingForKey, .waitingForAccess, .granterKeyChanged, .keyRolledBack: break
                 default: setPhase(vault, .offline)
                 }
             }
@@ -149,11 +150,14 @@ extension SyncedVaultRepository {
             guard let id = VaultID(vaultId) else { return }
             if let runtime = runtimes[id], runtime.cursor >= changeSeq { return }
             requestSync(refresh: runtimes[id] == nil, pull: [id])
-        case let .membership(vaultId, _, _):
+        case let .membership(vaultId, reason, userId):
+            // Every reason means: refetch the vault list (opens a new grant of mine, grants
+            // pending members, rotates after a removal) and the vault's members when open.
             post(.membership(vaultId: vaultId))
+            if reason == .ownerChanged { post(.ownerChanged(vaultId: vaultId, ownerId: userId ?? "")) }
             requestSync(refresh: true)
-        case let .invite(id, vaultId, status):
-            post(.invitation(id: id, vaultId: vaultId, status: status))
+        case let .verification(id, vaultId, status, round):
+            post(.verification(id: id, vaultId: vaultId, status: status, round: round))
             if status == .completed { requestSync(refresh: true) }
         case let .pairing(request):
             post(.pairing(request))
@@ -171,23 +175,28 @@ extension SyncedVaultRepository {
         for (index, info) in list.enumerated() {
             guard let vault = Codec.vault(info) else { continue }
             seen.insert(vault.id)
+            let existing = runtimes[vault.id].flatMap { $0.removed ? nil : $0 }
+            let needsOpen = existing.map {
+                $0.info.me.grant != info.me.grant || $0.info.me.state != info.me.state || $0.currentKey == nil
+            } ?? true
+            let block = needsOpen ? try await grantBlock(for: info) : nil
             if var runtime = runtimes[vault.id], !runtime.removed {
-                let grantChanged = runtime.info.me.grant != info.me.grant || runtime.info.me.ownerPin != info.me.ownerPin
                 if runtime.snapshot.vault != vault { listChanged = true }
                 runtime.info = info
                 runtime.snapshot.vault = vault
                 runtime.position = index
-                if grantChanged || runtime.currentKey == nil { acceptCurrentGrant(&runtime) }
+                if needsOpen { acceptCurrentGrant(&runtime, block: block) }
                 runtimes[vault.id] = runtime
             } else {
                 if runtimes[vault.id]?.removed == true { try cache.deleteVault(vault.id.rawValue) }
                 var runtime = VaultRuntime(
                     info: info, cursor: 0, localMaxKeyVersion: 0, snapshot: .empty(vault), removed: false, position: index
                 )
-                acceptCurrentGrant(&runtime)
+                acceptCurrentGrant(&runtime, block: block)
                 runtimes[vault.id] = runtime
                 listChanged = true
             }
+            if let phase = runtimes[vault.id]?.phase, phase != existing?.phase { post(.statusChanged(vault.id)) }
             persist(vault.id)
             rebuildSnapshot(vault.id)
         }

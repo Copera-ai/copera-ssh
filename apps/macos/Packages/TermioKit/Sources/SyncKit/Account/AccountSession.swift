@@ -15,7 +15,8 @@ public struct AccountContext: Sendable {
 
 /// Where the account is in its lifecycle; the app shows one screen per case.
 public enum AccountState: Sendable, Equatable {
-    /// Sign-in form.
+    /// "Sign in with Copera". Keys and cache may still be on this Mac (the grant died or was
+    /// revoked): signing in again as the same member resumes without pairing.
     case signedOut
     /// First device of the account: run ``AccountSession/beginAccountSetup()``.
     case needsKeySetup
@@ -50,11 +51,11 @@ public actor AccountSession {
         public var appVersion: String?
         /// Software device keys when false (tests, Macs without SE).
         public var preferSecureEnclave: Bool
-        /// Pairing/invitation polling interval (SSE also wakes the flows).
+        /// Pairing/verification polling interval (SSE also wakes the flows).
         public var pollInterval: Duration
 
         public init(
-            cacheDirectory: URL? = SyncCache.defaultDirectory(), deviceName: String = APILoginRequest.defaultDeviceName(),
+            cacheDirectory: URL? = SyncCache.defaultDirectory(), deviceName: String = APIBindDeviceRequest.defaultDeviceName(),
             appVersion: String? = nil, preferSecureEnclave: Bool = true, pollInterval: Duration = .seconds(2)
         ) {
             self.cacheDirectory = cacheDirectory
@@ -70,7 +71,10 @@ public actor AccountSession {
     let options: Options
 
     public private(set) var state: AccountState = .signedOut
-    public private(set) var user: APIUser?
+    /// The signed-in member (from `GET /session`, or the cache when launched offline).
+    public private(set) var user: APISession?
+    /// This grant's member and device, once known.
+    private(set) var binding: DeviceBinding?
     /// Running while `state == .ready`.
     public private(set) var repository: SyncedVaultRepository?
     private(set) var context: AccountContext?
@@ -104,82 +108,103 @@ public actor AccountSession {
     // MARK: Launch
 
     /// Unlock on launch (§4.5, §5.1): tokens → MK from the keychain (verified against the cached
-    /// or fetched bundle) → identity key → repository. Without MK: device grant → MK. Works
-    /// offline when the keychain and the cache already hold everything.
+    /// bundle) → identity key → repository, offline when the keychain and the cache hold
+    /// everything. Otherwise the online path of ``signIn(openURL:)`` without the browser.
     public func restore() async throws {
-        guard let tokens = api.storedTokens() else { return setState(.signedOut) }
-        let userId = try Codec.objectId(tokens.userId)
-        let deviceId = try Codec.objectId(tokens.deviceId)
-        if let stored = try keyStore.loadAccountKey(), stored.userId == userId, stored.deviceId == deviceId {
-            let cache = try openCache(userId: tokens.userId)
-            var meta = try cache.accountMeta()
-            if meta == nil {
-                let user = try await api.me()
-                guard let bundle = try await api.keyBundle() else { throw SyncError.keysDoNotMatchAccount }
-                meta = AccountMeta(userId: user.id, deviceId: tokens.deviceId, email: user.email, name: user.name, bundle: bundle)
+        guard api.isSignedIn else { return setState(.signedOut) }
+        if let stored = try keyStore.loadAccountKey() {
+            let cache = try openCache(userId: stored.userId.string)
+            if let meta = try cache.accountMeta(), meta.deviceId == stored.deviceId.string {
+                let identity: IdentityKey
+                do {
+                    identity = try stored.accountKey.verify(bundle: Codec.bundle(meta.bundle), userId: stored.userId)
+                } catch {
+                    throw SyncError.keysDoNotMatchAccount
+                }
+                // Offline launch: the member as last seen.
+                user = meta.session
+                binding = DeviceBinding(userId: stored.userId, deviceId: stored.deviceId)
+                let context = AccountContext(
+                    userId: stored.userId, deviceId: stored.deviceId, email: meta.email, name: meta.name,
+                    accountKey: stored.accountKey, identityKey: identity
+                )
+                try await becomeReady(context, meta: meta, cache: cache)
+                return
             }
-            guard let meta else { throw SyncError.locked }
-            // Offline launch: the account as last seen (refreshed by the next online `me()`).
-            if user == nil {
-                user = APIUser(id: meta.userId, email: meta.email, name: meta.name, hasKeys: true, createdAt: meta.bundle.createdAt)
-            }
-            let identity: IdentityKey
-            do {
-                identity = try stored.accountKey.verify(bundle: Codec.bundle(meta.bundle), userId: userId)
-            } catch {
-                throw SyncError.keysDoNotMatchAccount
-            }
-            let context = AccountContext(
-                userId: userId, deviceId: deviceId, email: meta.email, name: meta.name,
-                accountKey: stored.accountKey, identityKey: identity
-            )
-            try await becomeReady(context, meta: meta, cache: cache)
-            return
         }
-        let user = try await signedInUser()
-        try await resolveKeys(for: user, deviceId: deviceId)
+        try await establish()
     }
 
     // MARK: Sign in
 
-    public func signIn(email: String, password: String) async throws {
-        let previousDevice = api.storedTokens()?.deviceId
-        let session = try await api.login(APILoginRequest(
-            email: email, password: password, deviceName: options.deviceName, platform: .macos,
-            appVersion: options.appVersion, deviceId: previousDevice
-        ))
-        user = session.user
-        try await resolveKeys(for: session.user, deviceId: Codec.objectId(session.deviceId))
+    /// "Sign in with Copera": the browser flow (`openURL` opens the authorize page), then
+    /// `GET /session` → `POST /devices` → `needsKeySetup` / `needsDeviceApproval` / `ready`.
+    /// The member and workspace are chosen on Copera's consent page.
+    public func signIn(openURL: @escaping @Sendable (URL) async -> Bool) async throws {
+        guard state == .signedOut else { throw SyncError.invalidState("already signed in") }
+        try await api.signIn(openURL: openURL)
+        try await establish()
     }
 
-    /// Creates an account (`REGISTRATION_MODE=open`), then continues like ``signIn(email:password:)``.
-    public func register(email: String, password: String, name: String) async throws {
-        let session = try await api.register(APIRegisterRequest(
-            email: email, password: password, name: name, deviceName: options.deviceName, platform: .macos,
-            appVersion: options.appVersion, deviceId: nil
-        ))
-        user = session.user
-        try await resolveKeys(for: session.user, deviceId: Codec.objectId(session.deviceId))
+    /// DEBUG / automation: like ``signIn(openURL:)`` with tokens minted elsewhere.
+    public func signIn(accessToken: String, refreshToken: String) async throws {
+        guard state == .signedOut else { throw SyncError.invalidState("already signed in") }
+        try api.adoptTokens(accessToken: accessToken, refreshToken: refreshToken)
+        try await establish()
     }
 
-    private func signedInUser() async throws -> APIUser {
+    /// Who the grant belongs to, then bind it to this Mac's device. A different member than the
+    /// last one wipes the keys and the cache; the same member keeps them (and its device id, so
+    /// the server re-binds the device that already holds a key grant).
+    private func establish() async throws {
+        let session = try await currentSession()
+        let userId = try Codec.objectId(session.userId)
+        var stored = try keyStore.loadAccountKey()
+        if let previous = stored, previous.userId != userId {
+            try keyStore.deleteAll()
+            stored = nil
+        }
+        let cache = try openCache(userId: session.userId)
+        let deviceId: ObjectId
+        if let bound = session.deviceId {
+            deviceId = try Codec.objectId(bound)
+        } else {
+            let cachedDevice = try cache.accountMeta()?.deviceId
+            let hint = stored?.deviceId.string ?? cachedDevice
+            let device = try await api.bindDevice(APIBindDeviceRequest(
+                name: options.deviceName, platform: .macos, appVersion: options.appVersion, deviceId: hint
+            ))
+            deviceId = try Codec.objectId(device.id)
+        }
+        var bound = session
+        bound.deviceId = deviceId.string
+        user = bound
+        binding = DeviceBinding(userId: userId, deviceId: deviceId)
+        try await resolveKeys(for: bound, deviceId: deviceId)
+    }
+
+    /// `GET /session`; a dead grant moves to `.signedOut`.
+    func currentSession() async throws -> APISession {
         do {
-            let user = try await api.me()
-            self.user = user
-            return user
+            return try await api.currentSession()
         } catch APIClientError.notSignedIn {
-            setState(.signedOut)
+            await grantRevoked()
             throw SyncError.notSignedIn
         }
     }
 
-    /// After sign-in: no bundle → setup; a grant for this device → open it; else approval.
-    private func resolveKeys(for user: APIUser, deviceId: ObjectId) async throws {
+    /// After sign-in: no bundle → setup; MK of this device in the keychain, or a grant for this
+    /// device → open it; else approval.
+    private func resolveKeys(for user: APISession, deviceId: ObjectId) async throws {
         guard user.hasKeys, let bundle = try await api.keyBundle() else { return setState(.needsKeySetup) }
+        let userId = try Codec.objectId(user.userId)
+        if let stored = try keyStore.loadAccountKey(), stored.userId == userId, stored.deviceId == deviceId {
+            try await finishUnlock(accountKey: stored.accountKey, user: user, deviceId: deviceId, bundle: bundle)
+            return
+        }
         let device = try await api.deviceKeys()
         if let grant = device.grant, let deviceKey = try keyStore.loadDeviceKey(),
            device.publicKey == deviceKey.publicKeyData.base64URLString {
-            let userId = try Codec.objectId(user.id)
             let accountKey: AccountKey
             do {
                 accountKey = try DeviceGrant.open(
@@ -196,8 +221,8 @@ public actor AccountSession {
     }
 
     /// §4.5 then store MK and start syncing. Nothing is stored when verification fails.
-    func finishUnlock(accountKey: AccountKey, user: APIUser, deviceId: ObjectId, bundle: APIKeyBundle) async throws {
-        let userId = try Codec.objectId(user.id)
+    func finishUnlock(accountKey: AccountKey, user: APISession, deviceId: ObjectId, bundle: APIKeyBundle) async throws {
+        let userId = try Codec.objectId(user.userId)
         let identity: IdentityKey
         do {
             identity = try accountKey.verify(bundle: Codec.bundle(bundle), userId: userId)
@@ -208,8 +233,15 @@ public actor AccountSession {
         let context = AccountContext(
             userId: userId, deviceId: deviceId, email: user.email, name: user.name, accountKey: accountKey, identityKey: identity
         )
-        let meta = AccountMeta(userId: user.id, deviceId: deviceId.string, email: user.email, name: user.name, bundle: bundle)
-        try await becomeReady(context, meta: meta, cache: openCache(userId: user.id))
+        let meta = AccountMeta(
+            userId: user.userId, deviceId: deviceId.string, email: user.email, name: user.name,
+            workspaceId: user.workspaceId, workspaceName: user.workspaceName, bundle: bundle
+        )
+        var unlocked = user
+        unlocked.hasKeys = true
+        unlocked.deviceId = deviceId.string
+        self.user = unlocked
+        try await becomeReady(context, meta: meta, cache: openCache(userId: user.userId))
     }
 
     private func becomeReady(_ context: AccountContext, meta: AccountMeta, cache: SyncCache) async throws {
@@ -222,10 +254,10 @@ public actor AccountSession {
         await repository.start()
     }
 
-    /// One cache per signed-in user: a cache left by another account is wiped first.
+    /// One cache per member: a cache left by another member is wiped first (the only case that
+    /// wipes it on sign-in).
     private func openCache(userId: String) throws -> SyncCache {
-        if let cache { return cache }
-        let opened = try options.cacheDirectory.map { try SyncCache(directory: $0) } ?? SyncCache()
+        let opened = try cache ?? options.cacheDirectory.map { try SyncCache(directory: $0) } ?? SyncCache()
         if let meta = try opened.accountMeta(), meta.userId != userId { try opened.wipe() }
         cache = opened
         return opened
@@ -236,11 +268,9 @@ public actor AccountSession {
     /// Steps 1–3 in memory: generates MK, the recovery key, the identity key and this device's
     /// key. Show the result, then call ``completeAccountSetup(confirmedGroups:)``.
     public func beginAccountSetup() async throws -> RecoveryKeyConfirmation {
-        guard state == .needsKeySetup, let tokens = api.storedTokens() else { throw SyncError.invalidState("not awaiting setup") }
+        guard state == .needsKeySetup, let binding else { throw SyncError.invalidState("not awaiting setup") }
         let deviceKey = try DeviceKey.generate(preferSecureEnclave: options.preferSecureEnclave)
-        let setup = try AccountSetup.create(
-            userId: Codec.objectId(tokens.userId), deviceId: Codec.objectId(tokens.deviceId), deviceKey: deviceKey
-        )
+        let setup = try AccountSetup.create(userId: binding.userId, deviceId: binding.deviceId, deviceKey: deviceKey)
         let groups = AccountSetup.confirmationGroups()
         pendingSetup = (setup, deviceKey, groups)
         return RecoveryKeyConfirmation(recoveryKey: setup.recoveryKey.encoded, groupsToConfirm: groups)
@@ -249,7 +279,7 @@ public actor AccountSession {
     /// Step 4 check, then 5–6: uploads the bundle (✱), stores the keys and creates the personal
     /// vault. `confirmedGroups` maps each requested group index to what the user typed.
     public func completeAccountSetup(confirmedGroups: [Int: String]) async throws {
-        guard let pending = pendingSetup, let tokens = api.storedTokens() else { throw SyncError.invalidState("no setup in progress") }
+        guard let pending = pendingSetup, let binding else { throw SyncError.invalidState("no setup in progress") }
         let expected = pending.setup.recoveryKey.encoded.split(separator: "-").map(String.init)
         for index in pending.groups {
             let typed = (confirmedGroups[index] ?? "").uppercased().trimmingCharacters(in: .whitespaces)
@@ -268,23 +298,22 @@ public actor AccountSession {
         try keyStore.saveDeviceKey(pending.deviceKey)
         let bundle = try await api.putKeyBundle(body, proof: setup.accountKey.ownerProof)
         pendingSetup = nil
-        let deviceId = try Codec.objectId(tokens.deviceId)
-        let user = try await signedInUser()
+        let user = try await currentSession()
         // The repository creates the personal vault on its first sync (§4.3 step 6), so a
         // setup interrupted here still ends with one.
-        try await finishUnlock(accountKey: setup.accountKey, user: user, deviceId: deviceId, bundle: bundle)
+        try await finishUnlock(accountKey: setup.accountKey, user: user, deviceId: binding.deviceId, bundle: bundle)
     }
 
     // MARK: Recovery key (§5.4)
 
     /// "Use recovery key" on a device without keys: opens MK, verifies it and grants this device.
     public func recover(recoveryKey: String) async throws {
-        guard state == .needsDeviceApproval, let tokens = api.storedTokens() else { throw SyncError.invalidState("not awaiting approval") }
+        guard state == .needsDeviceApproval, let binding else { throw SyncError.invalidState("not awaiting approval") }
         guard let bundle = try await api.keyBundle() else { throw SyncError.invalidState("account has no keys") }
-        let user = try await signedInUser()
+        let user = try await currentSession()
         let deviceKey = try deviceKeyForApproval()
-        let userId = try Codec.objectId(tokens.userId)
-        let deviceId = try Codec.objectId(tokens.deviceId)
+        let userId = binding.userId
+        let deviceId = binding.deviceId
         let result: RecoveryPath.Result
         do {
             result = try RecoveryPath.recover(
@@ -333,7 +362,7 @@ public actor AccountSession {
     /// device signs this Mac out.
     public func revokeDevice(id: String) async throws {
         try await api.deleteDevice(id: id)
-        if id == context?.deviceId.string || id == api.storedTokens()?.deviceId {
+        if id == context?.deviceId.string || id == binding?.deviceId.string {
             try await signOut(force: true)
         }
     }
@@ -343,21 +372,41 @@ public actor AccountSession {
     /// Number of local changes the server has not accepted (warn before signing out).
     public func unsyncedChangeCount() -> Int { (try? cache?.outboxCount()) ?? 0 }
 
-    /// Deletes MK and the device key, clears memory, deletes the cache and the server device.
-    /// Throws ``SyncError/unsyncedChanges(_:)`` when the outbox is not empty and `force` is false.
+    /// Unbinds the server device and revokes the grant (best effort), deletes MK and the device
+    /// key, clears memory and deletes the cache. Throws ``SyncError/unsyncedChanges(_:)`` when
+    /// the outbox is not empty and `force` is false.
     public func signOut(force: Bool = false) async throws {
         let pending = unsyncedChangeCount()
         if pending > 0, !force { throw SyncError.unsyncedChanges(pending) }
         await repository?.stop()
         repository = nil
-        try? await api.logout()
+        await api.signOut()
         try keyStore.deleteAll()
         try cache?.wipe()
         cache = nil
         if let directory = options.cacheDirectory { SyncCache.deleteFiles(in: directory) }
         context = nil
         user = nil
+        binding = nil
         pendingSetup = nil
         setState(.signedOut)
     }
+
+    /// Copera rejected the refresh token (app revoked, device removed elsewhere, grant expired):
+    /// stop syncing and show sign-in. Keys and cache stay, so signing in again as the same
+    /// member resumes without pairing.
+    public func grantRevoked() async {
+        await repository?.stop()
+        repository = nil
+        context = nil
+        binding = nil
+        pendingSetup = nil
+        setState(.signedOut)
+    }
+}
+
+/// The member and device of the current grant.
+struct DeviceBinding: Sendable, Equatable {
+    let userId: ObjectId
+    let deviceId: ObjectId
 }

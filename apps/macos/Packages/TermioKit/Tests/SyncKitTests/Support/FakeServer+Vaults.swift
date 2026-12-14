@@ -2,103 +2,34 @@ import APIKit
 import Foundation
 import VaultCrypto
 
-// Pairing, vaults and members (`docs/api.md`).
+// Vaults, rotation and owner transfer (`docs/api-sharing.md`).
 extension FakeServer {
-    // MARK: Pairing
+    // MARK: Views
 
-    private func pairingRequest(_ caller: Caller, _ id: String) throws -> APIPairingRequest {
-        guard let entry = pairings[id], entry.userId == caller.userId else { throw Self.fail(404, .notFound) }
-        return entry.request
-    }
+    func pinKey(_ vaultId: String, _ pinner: String, _ subject: String) -> String { "\(vaultId)/\(pinner)/\(subject)" }
 
-    private func storePairing(_ request: APIPairingRequest, userId: String) -> APIPairingRequest {
-        pairings[request.id] = (request, userId)
-        hub.send(.pairing(request), to: [userId])
-        return request
-    }
-
-    func createPairing(_ caller: Caller, devicePublicKey: String, commitment: String) throws -> APICreatedPairing {
-        guard users[caller.userId]?.bundle != nil else { throw Self.fail(409, .keysNotSetUp) }
-        guard devices[caller.deviceId]?.grant == nil else { throw Self.fail(409, .pairingState) }
-        _ = try Self.bytes(devicePublicKey, count: 65)
-        _ = try Self.bytes(commitment, count: 32)
-        for (id, entry) in pairings where entry.request.deviceId == caller.deviceId && Self.isOpen(entry.request.status) {
-            pairings[id]?.request.status = .denied
+    func sources(of userId: String, in vault: Vault) -> [APISource] {
+        vault.access.compactMap { entry in
+            switch entry.principalType {
+            case .user where entry.principalId == userId:
+                APISource(principalType: .user, principalId: userId, name: users[userId]?.name ?? "", role: entry.role)
+            case .team where teams[entry.principalId]?.participants.contains(userId) == true:
+                APISource(principalType: .team, principalId: entry.principalId, name: teams[entry.principalId]?.name ?? "", role: entry.role)
+            default: nil
+            }
         }
-        let request = APIPairingRequest(
-            id: newId(), deviceId: caller.deviceId, deviceName: devices[caller.deviceId]?.name ?? "", devicePublicKey: devicePublicKey,
-            commitment: commitment, status: .pending, expiresAt: Self.date
-        )
-        _ = storePairing(request, userId: caller.userId)
-        return APICreatedPairing(id: request.id, expiresAt: request.expiresAt)
     }
-
-    static func isOpen(_ status: APIPairingStatus) -> Bool { [.pending, .responded, .revealed].contains(status) }
-
-    func openPairings(_ caller: Caller) -> [APIPairingRequest] {
-        pairings.values.filter { $0.userId == caller.userId && Self.isOpen($0.request.status) }.map(\.request).sorted { $0.id > $1.id }
-    }
-
-    func pairing(_ caller: Caller, id: String) throws -> APIPairingRequest { try pairingRequest(caller, id) }
-
-    func respondPairing(_ caller: Caller, id: String, approverPublicKey: String) throws -> APIPairingRequest {
-        var request = try pairingRequest(caller, id)
-        guard devices[caller.deviceId]?.grant != nil, caller.deviceId != request.deviceId else { throw Self.fail(403, .forbidden) }
-        guard request.status == .pending else { throw Self.fail(409, .pairingState) }
-        _ = try Self.bytes(approverPublicKey, count: 65)
-        request.approverDeviceId = caller.deviceId
-        request.approverPublicKey = approverPublicKey
-        request.status = .responded
-        return storePairing(request, userId: caller.userId)
-    }
-
-    func revealPairing(_ caller: Caller, id: String, nonce: String) throws -> APIPairingRequest {
-        var request = try pairingRequest(caller, id)
-        guard caller.deviceId == request.deviceId else { throw Self.fail(403, .forbidden) }
-        guard request.status == .responded else { throw Self.fail(409, .pairingState) }
-        let expected = try Self.hash(
-            label: "pair-commit", Self.bytes(request.devicePublicKey, count: 65), Self.bytes(nonce, count: 32)
-        )
-        guard expected.base64URLString == request.commitment else {
-            request.status = .denied
-            _ = storePairing(request, userId: caller.userId)
-            throw Self.fail(400, .commitmentMismatch)
-        }
-        request.nonce = nonce
-        request.status = .revealed
-        return storePairing(request, userId: caller.userId)
-    }
-
-    func approvePairing(_ caller: Caller, id: String, wrap: String, proof: Data) throws -> APIPairingRequest {
-        var request = try pairingRequest(caller, id)
-        guard request.approverDeviceId == caller.deviceId else { throw Self.fail(403, .forbidden) }
-        try requireProof(caller, proof)
-        guard request.status == .revealed, let approverKey = request.approverPublicKey else { throw Self.fail(409, .pairingState) }
-        let grant = APIDeviceGrant(approverPublicKey: approverKey, wrap: wrap)
-        devices[request.deviceId]?.grant = grant
-        devices[request.deviceId]?.publicKey = request.devicePublicKey
-        request.grant = grant
-        request.status = .approved
-        return storePairing(request, userId: caller.userId)
-    }
-
-    func denyPairing(_ caller: Caller, id: String) throws -> APIPairingRequest {
-        var request = try pairingRequest(caller, id)
-        guard Self.isOpen(request.status) else { throw Self.fail(409, .pairingState) }
-        request.status = .denied
-        return storePairing(request, userId: caller.userId)
-    }
-
-    // MARK: Vault views
 
     func memberView(_ member: Member, in vault: Vault, viewer: String) -> APIMember {
         let own = member.userId == viewer
         var grant = own ? member.grant : nil
         if own, let withheld = withheldGrants["\(vault.id)/\(viewer)"] { grant = withheld }
+        let pin = own ? nil : pins[pinKey(vault.id, viewer, member.userId)].map { APIPin(kind: $0.kind, pin: $0.pin, updatedAt: Self.date) }
         return APIMember(
-            userId: member.userId, email: users[member.userId]?.email ?? "", name: users[member.userId]?.name ?? "",
-            role: member.role, identityPublicKey: users[member.userId]?.bundle?.identityPublicKey, joinedAt: Self.date,
-            grant: grant, ownerPin: own ? member.ownerPin : nil, memberPin: viewer == vault.ownerId ? member.memberPin : nil
+            userId: member.userId, name: users[member.userId]?.name ?? "", email: users[member.userId]?.email ?? "",
+            role: member.role, state: member.state, sources: sources(of: member.userId, in: vault),
+            identityPublicKey: users[member.userId]?.bundle?.identityPublicKey, joinedAt: Self.date,
+            grantedAt: member.state == .active ? Self.date : nil, grant: grant, pin: pin
         )
     }
 
@@ -107,13 +38,30 @@ extension FakeServer {
         return APIVault(
             id: vault.id, name: vault.name, kind: vault.kind, ownerId: vault.ownerId, keyVersion: vault.keyVersion,
             changeSeq: vault.changeSeq, rotationPending: vault.rotationPending, memberCount: vault.members.count,
-            createdAt: Self.date, updatedAt: Self.date, me: memberView(me, in: vault, viewer: viewer)
+            pendingCount: vault.members.filter { $0.state == .pending }.count, createdAt: Self.date, updatedAt: Self.date,
+            me: memberView(me, in: vault, viewer: viewer)
         )
     }
 
-    /// Non-members get `404 NOT_FOUND`.
+    // MARK: Who may call
+
+    /// A member in any state; non-members get `400 NOT_FOUND`.
     func memberVault(_ id: String, _ caller: Caller) throws -> Vault {
-        guard let vault = vaults[id], vault.member(caller.userId) != nil else { throw Self.fail(404, .notFound) }
+        guard let vault = vaults[id], vault.member(caller.userId) != nil else { throw Self.fail(400, .notFound) }
+        return vault
+    }
+
+    /// An active member (`403 PENDING_MEMBER`).
+    func activeVault(_ id: String, _ caller: Caller) throws -> Vault {
+        let vault = try memberVault(id, caller)
+        guard vault.member(caller.userId)?.state == .active else { throw Self.fail(403, .pendingMember) }
+        return vault
+    }
+
+    /// An active owner or manager (`403 PENDING_MEMBER` / `403 MANAGER_ONLY`).
+    func managedVault(_ id: String, _ caller: Caller) throws -> Vault {
+        let vault = try activeVault(id, caller)
+        guard vault.member(caller.userId)?.role.isManagerOrAbove == true else { throw Self.fail(403, .managerOnly) }
         return vault
     }
 
@@ -123,12 +71,18 @@ extension FakeServer {
         return vault
     }
 
+    // MARK: Events
+
     func emitMembership(_ vault: Vault, _ reason: APIMembershipReason, userId: String? = nil, also extra: Set<String> = []) {
         hub.send(.membership(vaultId: vault.id, reason: reason, userId: userId), to: vault.memberIds.union(extra))
     }
 
+    func emitToManagers(_ vault: Vault, _ reason: APIMembershipReason, userId: String? = nil) {
+        hub.send(.membership(vaultId: vault.id, reason: reason, userId: userId), to: vault.managerIds)
+    }
+
     func emitVault(_ vault: Vault) {
-        hub.send(.vault(vaultId: vault.id, changeSeq: vault.changeSeq), to: vault.memberIds)
+        hub.send(.vault(vaultId: vault.id, changeSeq: vault.changeSeq), to: vault.activeIds)
     }
 
     // MARK: Vaults
@@ -153,15 +107,21 @@ extension FakeServer {
             throw Self.fail(409, .personalVaultExists)
         }
         var vault = Vault(id: body.id, name: body.name, kind: body.kind, ownerId: caller.userId)
-        vault.members = [Member(userId: caller.userId, role: .owner, grant: body.grant)]
+        vault.members = [Member(userId: caller.userId, role: .owner, state: .active, grant: body.grant, everGranted: true, joined: newJoin())]
         vaults[vault.id] = vault
         vaultOrder.append(vault.id)
-        emitMembership(vault, .created)
+        hub.send(.membership(vaultId: vault.id, reason: .created, userId: nil), to: [caller.userId])
         return try self.vault(caller, id: vault.id)
     }
 
+    func newJoin() -> Int {
+        counter += 1
+        return counter
+    }
+
     func renameVault(_ caller: Caller, id: String, name: String) throws -> APIVault {
-        _ = try ownedVault(id, caller)
+        _ = try managedVault(id, caller)
+        guard (1...100).contains(name.count) else { throw Self.fail(400, .validationError) }
         vaults[id]?.name = name
         emitMembership(vaults[id]!, .updated) // swiftlint:disable:this force_unwrapping
         return try vault(caller, id: id)
@@ -170,98 +130,65 @@ extension FakeServer {
     func deleteVault(_ caller: Caller, id: String, proof: Data) throws {
         let vault = try ownedVault(id, caller)
         try requireProof(caller, proof)
-        vaults[id] = nil
-        vaultOrder.removeAll { $0 == id }
-        invitations = invitations.filter { $0.value.vaultId != id }
+        dropVault(vault)
+    }
+
+    /// Deletes a vault with its access, members, grants, pins, verifications and items.
+    func dropVault(_ vault: Vault) {
+        vaults[vault.id] = nil
+        vaultOrder.removeAll { $0 == vault.id }
+        pins = pins.filter { !$0.key.hasPrefix("\(vault.id)/") }
+        verifications = verifications.filter { $0.value.vaultId != vault.id }
         emitMembership(vault, .deleted)
     }
 
-    // MARK: Members
-
-    func members(_ caller: Caller, vaultId: String) throws -> [APIMember] {
-        let vault = try memberVault(vaultId, caller)
-        return vault.members.map { memberView($0, in: vault, viewer: caller.userId) }
-    }
-
-    func setRole(_ caller: Caller, vaultId: String, userId: String, role: APIRole) throws -> APIMember {
-        var vault = try ownedVault(vaultId, caller)
-        guard let index = vault.members.firstIndex(where: { $0.userId == userId }) else { throw Self.fail(404, .notFound) }
-        guard userId != vault.ownerId, role == .editor || role == .viewer else { throw Self.fail(400, .validationError) }
-        vault.members[index].role = role
-        vaults[vaultId] = vault
-        emitMembership(vault, .roleChanged, userId: userId)
-        return memberView(vault.members[index], in: vault, viewer: caller.userId)
-    }
-
-    private func dropMember(_ userId: String, from vaultId: String, reason: APIMembershipReason) {
-        guard var vault = vaults[vaultId] else { return }
-        vault.members.removeAll { $0.userId == userId }
-        vault.rotationPending = true
-        vaults[vaultId] = vault
-        emitMembership(vault, reason, userId: userId, also: [userId])
-    }
-
-    func removeMember(_ caller: Caller, vaultId: String, userId: String) throws {
-        let vault = try ownedVault(vaultId, caller)
-        guard userId != vault.ownerId else { throw Self.fail(403, .forbidden) }
-        guard vault.member(userId) != nil else { throw Self.fail(404, .notFound) }
-        dropMember(userId, from: vaultId, reason: .memberRemoved)
-    }
-
-    func leaveVault(_ caller: Caller, vaultId: String) throws {
-        let vault = try memberVault(vaultId, caller)
-        guard vault.ownerId != caller.userId else { throw Self.fail(403, .forbidden) }
-        dropMember(caller.userId, from: vaultId, reason: .memberLeft)
-    }
-
-    func grantMember(_ caller: Caller, vaultId: String, userId: String, _ body: APIGrantMemberRequest, proof: Data) throws -> APIMember {
+    /// §9.5: the target must be an active member other than the caller.
+    func transferOwnership(_ caller: Caller, vaultId: String, to userId: String, proof: Data) throws -> APIVault {
         var vault = try ownedVault(vaultId, caller)
         try requireProof(caller, proof)
-        guard var invitation = invitations[body.inviteId], invitation.vaultId == vaultId, invitation.inviteeId == userId,
-              invitation.status == .revealed
-        else { throw Self.fail(409, .inviteState) }
-        guard body.grant.userId == userId, body.grant.granterId == vault.ownerId, body.grant.keyVersion == vault.keyVersion else {
-            throw Self.fail(400, .invalidGrant)
-        }
-        _ = try Self.bytes(body.memberPin, count: 94)
-        let member = Member(userId: userId, role: invitation.role, grant: body.grant, memberPin: body.memberPin)
-        vault.members.append(member)
+        guard let target = vault.member(userId) else { throw Self.fail(400, .notFound) }
+        guard userId != caller.userId, target.state == .active else { throw Self.fail(409, .memberState) }
+        vault.access.removeAll { $0.principalType == .user && $0.principalId == userId }
+        vault.access.append(AccessEntry(principalType: .user, principalId: caller.userId, role: .manager, addedBy: userId))
+        vault.ownerId = userId
         vaults[vaultId] = vault
-        invitation.status = .completed
-        storeInvitation(invitation)
-        emitMembership(vault, .memberAdded, userId: userId)
-        return memberView(member, in: vault, viewer: caller.userId)
+        reconcile(vaultId)
+        if let vault = vaults[vaultId] { emitMembership(vault, .ownerChanged, userId: userId) }
+        return try self.vault(caller, id: vaultId)
     }
 
-    func putOwnerPin(_ caller: Caller, vaultId: String, ownerPin: String, proof: Data) throws -> APIMember {
-        var vault = try memberVault(vaultId, caller)
-        guard vault.ownerId != caller.userId else { throw Self.fail(403, .forbidden) }
-        try requireProof(caller, proof)
-        _ = try Self.bytes(ownerPin, count: 94)
-        guard let index = vault.members.firstIndex(where: { $0.userId == caller.userId }) else { throw Self.fail(404, .notFound) }
-        vault.members[index].ownerPin = ownerPin
-        vaults[vaultId] = vault
-        emitMembership(vault, .pinUpdated, userId: caller.userId)
-        return memberView(vault.members[index], in: vault, viewer: caller.userId)
+    // MARK: Rotation
+
+    /// The owner is never parked (`400 VALIDATION_ERROR`); only the owner may park a manager
+    /// (`403 OWNER_ONLY`).
+    private func checkParked(_ pending: Set<String>, in vault: Vault, caller: Caller) throws {
+        guard !pending.contains(vault.ownerId) else { throw Self.fail(400, .validationError) }
+        let managers = Set(vault.members.filter { $0.role == .manager }.map(\.userId))
+        guard vault.ownerId == caller.userId || pending.isDisjoint(with: managers) else { throw Self.fail(403, .ownerOnly) }
     }
 
-    /// One transaction, checked in the order of `docs/api.md` "Rotate".
+    /// One transaction, checked in the order of `docs/api-sharing.md` "Rotation".
     func rotateVault(_ caller: Caller, vaultId: String, _ body: APIRotateVaultRequest, proof: Data) throws -> APIRotateVaultResponse {
-        var vault = try ownedVault(vaultId, caller)
+        var vault = try managedVault(vaultId, caller)
         try requireProof(caller, proof)
         guard body.fromKeyVersion == vault.keyVersion else { throw Self.fail(409, .keyVersionMismatch, keyVersion: vault.keyVersion) }
         guard body.keyVersion == body.fromKeyVersion + 1 else { throw Self.fail(400, .invalidGrant) }
-        let removing = Set(body.removeUserIds)
-        guard removing.isSubset(of: vault.memberIds), !removing.contains(vault.ownerId) else { throw Self.fail(409, .rotationMismatch) }
-        let remaining = vault.memberIds.subtracting(removing)
         let grantees = body.grants.map(\.userId)
-        guard Set(grantees) == remaining, grantees.count == remaining.count else { throw Self.fail(409, .rotationMismatch) }
-        guard body.grants.allSatisfy({ $0.keyVersion == body.keyVersion && $0.granterId == vault.ownerId }) else {
-            throw Self.fail(400, .invalidGrant)
+        guard Set(grantees).count == grantees.count,
+              body.grants.allSatisfy({ $0.keyVersion == body.keyVersion && $0.granterId == caller.userId })
+        else { throw Self.fail(400, .invalidGrant) }
+        let pending = Set(body.pendingUserIds)
+        guard pending.count == body.pendingUserIds.count, pending.isDisjoint(with: grantees), !pending.contains(caller.userId) else {
+            throw Self.fail(400, .validationError)
+        }
+        try checkParked(pending, in: vault, caller: caller)
+        let covered = Set(grantees).union(pending)
+        guard covered == vault.activeIds, grantees.count + pending.count == vault.activeIds.count else {
+            throw Self.fail(409, .rotationMismatch)
         }
         let live = Set(vault.items.values.filter { !$0.deleted }.map(\.id))
-        let covered = body.items.map(\.id)
-        guard Set(covered) == live, covered.count == live.count else { throw Self.fail(409, .rotationMismatch) }
+        let items = body.items.map(\.id)
+        guard Set(items) == live, items.count == live.count else { throw Self.fail(409, .rotationMismatch) }
         let conflicts = body.items.compactMap { item -> APIRevConflict? in
             let rev = vault.items[item.id]?.rev ?? 0
             return rev == item.baseRev ? nil : APIRevConflict(id: item.id, rev: rev)
@@ -277,15 +204,21 @@ extension FakeServer {
             envelope.blob = item.blob
             vault.items[item.id] = envelope
         }
-        vault.members.removeAll { removing.contains($0.userId) }
-        for grant in body.grants {
-            if let index = vault.members.firstIndex(where: { $0.userId == grant.userId }) { vault.members[index].grant = grant }
+        for index in vault.members.indices {
+            let userId = vault.members[index].userId
+            if let grant = body.grants.first(where: { $0.userId == userId }) {
+                vault.members[index].grant = grant
+            } else if pending.contains(userId) {
+                vault.members[index].grant = nil
+                vault.members[index].state = .pending
+            }
         }
         vault.keyVersion = body.keyVersion
         vault.rotationPending = false
         vaults[vaultId] = vault
+        emitMembership(vault, .rotated)
         emitVault(vault)
-        emitMembership(vault, .rotated, also: removing)
+        for userId in pending where users[userId]?.bundle != nil { emitToManagers(vault, .grantNeeded, userId: userId) }
         return APIRotateVaultResponse(keyVersion: vault.keyVersion, changeSeq: vault.changeSeq)
     }
 

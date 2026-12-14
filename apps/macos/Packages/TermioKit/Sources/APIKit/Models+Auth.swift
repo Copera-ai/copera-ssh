@@ -1,6 +1,6 @@
 import Foundation
 
-// Mirrors `packages/common/src/contracts/{auth,devices}.ts`. Dates stay RFC 3339 strings.
+// `docs/api.md`, "Session and devices". Dates stay RFC 3339 strings.
 
 /// `DevicePlatform`. Unknown server values decode to ``unknown``.
 public enum APIPlatform: String, Codable, Sendable, Equatable, CaseIterable {
@@ -13,100 +13,49 @@ public enum APIPlatform: String, Codable, Sendable, Equatable, CaseIterable {
     }
 }
 
-public struct APIUser: Codable, Sendable, Equatable {
-    public var id: String
-    public var email: String
+/// `GET /session`: who this grant belongs to. One Copera workspace member per sign-in.
+public struct APISession: Codable, Sendable, Equatable {
+    /// The Copera workspace member id (24-hex ObjectId): the account of the E2E spec.
+    public var userId: String
+    public var workspaceId: String
+    public var workspaceName: String
     public var name: String
-    /// Whether `PUT /keys/bundle` has run for this account.
+    public var email: String
+    /// Whether `PUT /keys/bundle` has run for this member.
     public var hasKeys: Bool
-    public var createdAt: String
+    /// The device bound to this grant; `nil` until `POST /devices`.
+    public var deviceId: String?
 
-    public init(id: String, email: String, name: String, hasKeys: Bool, createdAt: String) {
-        self.id = id
-        self.email = email
+    public init(
+        userId: String, workspaceId: String, workspaceName: String, name: String, email: String, hasKeys: Bool,
+        deviceId: String?
+    ) {
+        self.userId = userId
+        self.workspaceId = workspaceId
+        self.workspaceName = workspaceName
         self.name = name
+        self.email = email
         self.hasKeys = hasKeys
-        self.createdAt = createdAt
-    }
-}
-
-/// Response of register, login and refresh.
-public struct APIAuthSession: Codable, Sendable, Equatable {
-    public var user: APIUser
-    public var accessToken: String
-    public var refreshToken: String
-    /// Access token lifetime in seconds.
-    public var expiresIn: Int
-    public var deviceId: String
-
-    public init(user: APIUser, accessToken: String, refreshToken: String, expiresIn: Int, deviceId: String) {
-        self.user = user
-        self.accessToken = accessToken
-        self.refreshToken = refreshToken
-        self.expiresIn = expiresIn
         self.deviceId = deviceId
     }
-
-    var tokens: AuthTokens {
-        AuthTokens(accessToken: accessToken, refreshToken: refreshToken, deviceId: deviceId, userId: user.id)
-    }
 }
 
-/// `POST /auth/register`. `deviceId` is the last session's device id (a hint).
-public struct APIRegisterRequest: Codable, Sendable, Equatable {
-    public var email: String
-    public var password: String
+/// `POST /devices`: binds this grant to a device. `deviceId` re-binds a device of the same
+/// member whose old grant is dead (same Mac signing in again keeps its key grant).
+public struct APIBindDeviceRequest: Codable, Sendable, Equatable {
     public var name: String
-    public var deviceName: String
     public var platform: APIPlatform
     public var appVersion: String?
     public var deviceId: String?
 
-    public init(
-        email: String,
-        password: String,
-        name: String,
-        deviceName: String,
-        platform: APIPlatform = .macos,
-        appVersion: String? = nil,
-        deviceId: String? = nil
-    ) {
-        self.email = email
-        self.password = password
+    public init(name: String, platform: APIPlatform = .macos, appVersion: String? = nil, deviceId: String? = nil) {
         self.name = name
-        self.deviceName = deviceName
-        self.platform = platform
-        self.appVersion = appVersion
-        self.deviceId = deviceId
-    }
-}
-
-/// `POST /auth/login`. `deviceId` is the last session's device id (a hint).
-public struct APILoginRequest: Codable, Sendable, Equatable {
-    public var email: String
-    public var password: String
-    public var deviceName: String
-    public var platform: APIPlatform
-    public var appVersion: String?
-    public var deviceId: String?
-
-    public init(
-        email: String,
-        password: String,
-        deviceName: String,
-        platform: APIPlatform = .macos,
-        appVersion: String? = nil,
-        deviceId: String? = nil
-    ) {
-        self.email = email
-        self.password = password
-        self.deviceName = deviceName
         self.platform = platform
         self.appVersion = appVersion
         self.deviceId = deviceId
     }
 
-    /// This Mac's user-visible name, for ``deviceName``.
+    /// This Mac's user-visible name, for ``name``.
     public static func defaultDeviceName() -> String {
         Host.current().localizedName ?? "Mac"
     }
@@ -123,7 +72,7 @@ public struct APIDevice: Codable, Sendable, Equatable {
     public var current: Bool
     /// Holds a device grant (can open the account's keys).
     public var hasGrant: Bool
-    /// Has at least one active session.
+    /// Bound to a live OAuth grant.
     public var signedIn: Bool
 
     public init(

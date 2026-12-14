@@ -3,39 +3,80 @@ import Foundation
 import Testing
 
 private let grant = APIVaultGrant(userId: "u1", keyVersion: 1, granterId: "u1", ephemeralPublicKey: "E", wrap: "W")
-private let memberJSON = #"{"userId":"u1","email":"a@b.c","name":"A","role":"owner","identityPublicKey":null,"joinedAt":"t"}"#
+private let memberJSON = #"""
+{"userId":"u1","name":"A","email":"a@b.c","role":"owner","state":"active","sources":[],"identityPublicKey":null,\#
+"joinedAt":"t","grantedAt":null,"grant":null,"pin":null}
+"""#
 private let vaultJSON = #"""
 {"id":"v1","name":"P","kind":"personal","ownerId":"u1","keyVersion":1,"changeSeq":0,"rotationPending":false,
-"memberCount":1,"createdAt":"t","updatedAt":"t","me":\#(memberJSON)}
+"memberCount":1,"pendingCount":0,"createdAt":"t","updatedAt":"t","me":\#(memberJSON)}
 """#
 private let envelopeJSON = #"{"id":"i1","vaultId":"v1","rev":2,"seq":5,"keyVersion":1,"blob":null,"deleted":true,"updatedAt":"t"}"#
+
+private let deviceJSON = #"""
+{"id":"d1","name":"Mac Studio","platform":"macos","appVersion":"1.2.3","lastSeenAt":"t","createdAt":"t",\#
+"current":true,"hasGrant":false,"signedIn":true}
+"""#
 
 @Suite struct RequestTests {
     private func server() -> MockServer {
         MockServer { request in
             switch (request.httpMethod ?? "", request.path) {
-            case ("POST", "/api/vaults"), ("GET", "/api/vaults/v1"):
+            case ("POST", "/vaults"), ("GET", "/vaults/v1"):
                 return json(request, vaultJSON)
-            case ("GET", "/api/vaults"):
-                return json(request, "[\(vaultJSON)]")
-            case ("DELETE", "/api/vaults/v1"):
+            case ("GET", "/vaults"):
+                return json(request, #"{"items":[\#(vaultJSON)]}"#)
+            case ("DELETE", "/vaults/v1"):
                 return (httpResponse(request, status: 204), Data())
-            case ("GET", "/api/keys/pairing"):
+            case ("GET", "/keys/pairing"):
                 return json(request, #"{"items":[]}"#)
-            case ("GET", "/api/vaults/v1/changes"):
+            case ("GET", "/vaults/v1/changes"):
                 return json(request, #"{"items":[\#(envelopeJSON)],"cursor":5,"hasMore":false}"#)
-            case ("DELETE", "/api/vaults/v1/items/i1"):
+            case ("DELETE", "/vaults/v1/items/i1"):
                 return json(request, envelopeJSON)
-            case ("POST", "/api/vaults/v1/items/batch"):
+            case ("POST", "/vaults/v1/items/batch"):
                 return json(request, #"{"changeSeq":6,"items":[\#(envelopeJSON)]}"#)
-            case ("POST", "/api/devices/sign-out-all"):
+            case ("POST", "/devices/sign-out-others"):
                 return json(request, #"{"revoked":3}"#)
-            case ("PATCH", "/api/vaults/v1/members/u2"):
-                return json(request, memberJSON)
+            case ("GET", "/session"):
+                return json(request, sessionInfoJSON)
+            case ("POST", "/devices"):
+                return json(request, status: 201, deviceJSON)
+            case ("GET", "/devices"):
+                return json(request, #"{"items":[\#(deviceJSON)]}"#)
+            case ("DELETE", "/devices/d1"):
+                return (httpResponse(request, status: 204), Data())
             default:
-                return apiError(request, status: 404, code: "NOT_FOUND")
+                // Copera has no 404: missing resources are `400 NOT_FOUND`.
+                return apiError(request, status: 400, code: "NOT_FOUND")
             }
         }
+    }
+
+    @Test func sessionAndDeviceRoutes() async throws {
+        let server = server()
+        let client = server.client(store: InMemoryTokenStore(tokens("a1", "r1")))
+        let session = try await client.currentSession()
+        #expect(session.userId == "0123456789abcdef01234567" && session.workspaceName == "Acme" && session.deviceId == nil)
+        let device = try await client.bindDevice(APIBindDeviceRequest(name: "Mac Studio", appVersion: "1.2.3", deviceId: "d0"))
+        #expect(device.id == "d1")
+        let bind = try #require(server.requests(path: "devices").first { $0.httpMethod == "POST" })
+        #expect(bind.jsonBody["name"] as? String == "Mac Studio")
+        #expect(bind.jsonBody["platform"] as? String == "macos")
+        #expect(bind.jsonBody["appVersion"] as? String == "1.2.3")
+        #expect(bind.jsonBody["deviceId"] as? String == "d0")
+        #expect(try await client.devices().map(\.id) == ["d1"])
+        try await client.deleteDevice(id: "d1")
+        #expect(server.requests.allSatisfy { $0.url?.path().hasPrefix("/public/v1/ssh/") == true })
+        #expect(server.requests.allSatisfy { $0.bearer == "a1" })
+    }
+
+    @Test func bindDeviceOmitsAbsentHint() async throws {
+        let server = server()
+        let client = server.client(store: InMemoryTokenStore(tokens("a1", "r1")))
+        _ = try await client.bindDevice(APIBindDeviceRequest(name: "Mac"))
+        let body = try #require(server.requests.first).jsonBody
+        #expect(body["deviceId"] == nil && body["appVersion"] == nil)
     }
 
     @Test func keyProofOnlyOnStarRoutes() async throws {
@@ -62,7 +103,8 @@ private let envelopeJSON = #"{"id":"i1","vaultId":"v1","rev":2,"seq":5,"keyVersi
         let client = server.client(store: InMemoryTokenStore(tokens("a1", "r1")))
         #expect(try await client.vaults().map(\.id) == ["v1"])
         #expect(try await client.openPairings().isEmpty)
-        #expect(try await client.signOutAllDevices() == 3)
+        try await client.signOutOtherDevices()
+        #expect(server.requests(path: "devices/sign-out-others").count == 1)
     }
 
     @Test func keyBundleNotFoundIsNil() async throws {
@@ -81,7 +123,7 @@ private let envelopeJSON = #"{"id":"i1","vaultId":"v1","rev":2,"seq":5,"keyVersi
         let queries = server.requests.map { URLComponents(url: $0.url!, resolvingAgainstBaseURL: false)?.queryItems ?? [] }
         #expect(queries[0] == [URLQueryItem(name: "cursor", value: "42"), URLQueryItem(name: "limit", value: "100")])
         #expect(queries[1] == [URLQueryItem(name: "cursor", value: "0")])
-        #expect(server.requests[0].url?.absoluteString.hasPrefix(server.baseURL.absoluteString + "/vaults/v1/changes") == true)
+        #expect(server.requests[0].url?.absoluteString.hasPrefix(server.origin.absoluteString + "/public/v1/ssh/vaults/v1/changes") == true)
     }
 
     @Test func itemBodies() async throws {
@@ -98,23 +140,16 @@ private let envelopeJSON = #"{"id":"i1","vaultId":"v1","rev":2,"seq":5,"keyVersi
         #expect(sentOps[1]["blob"] as? String == "B")
     }
 
-    @Test func setRoleSendsRawRole() async throws {
-        let server = server()
-        let client = server.client(store: InMemoryTokenStore(tokens("a1", "r1")))
-        _ = try await client.setRole(vaultId: "v1", userId: "u2", role: .viewer)
-        #expect(server.requests[0].jsonBody["role"] as? String == "viewer")
-    }
-
     @Test func errorBodiesDecode() async throws {
         let server = MockServer { request in
             switch request.path {
-            case "/api/vaults/v1/items/i1":
+            case "/vaults/v1/items/i1":
                 return apiError(request, status: 409, code: "VERSION_CONFLICT", extra: #","rev":4"#)
-            case "/api/vaults/v1/items/batch":
+            case "/vaults/v1/items/batch":
                 return apiError(request, status: 409, code: "VERSION_CONFLICT", extra: #","conflicts":[{"id":"i1","rev":3}]"#)
-            case "/api/vaults/v1/rotate":
+            case "/vaults/v1/rotate":
                 return apiError(request, status: 409, code: "KEY_VERSION_MISMATCH", extra: #","keyVersion":7"#)
-            case "/api/me":
+            case "/session":
                 return apiError(request, status: 418, code: "BRAND_NEW_CODE")
             default:
                 return (httpResponse(request, status: 502), Data("<html>".utf8))
@@ -135,14 +170,14 @@ private let envelopeJSON = #"{"id":"i1","vaultId":"v1","rev":2,"seq":5,"keyVersi
         let rotate = await #expect(throws: APIError.self) {
             try await client.rotateVault(
                 vaultId: "v1",
-                APIRotateVaultRequest(fromKeyVersion: 1, keyVersion: 2, removeUserIds: [], grants: [], items: []),
+                APIRotateVaultRequest(fromKeyVersion: 1, keyVersion: 2, grants: [], items: []),
                 proof: Data([1])
             )
         }
         #expect(rotate?.keyVersion == 7)
         #expect(rotate?.code == .keyVersionMismatch)
 
-        let unknown = await #expect(throws: APIError.self) { try await client.me() }
+        let unknown = await #expect(throws: APIError.self) { try await client.currentSession() }
         #expect(unknown?.code == .unknown)
         #expect(unknown?.status == 418)
 
@@ -153,7 +188,7 @@ private let envelopeJSON = #"{"id":"i1","vaultId":"v1","rev":2,"seq":5,"keyVersi
 
     @Test func retryAfterSecondsAndHTTPDate() async throws {
         let server = MockServer { request in
-            if request.path == "/api/me" {
+            if request.path == "/session" {
                 return apiError(request, status: 429, code: "RATE_LIMITED", headers: ["Retry-After": "7"])
             }
             let formatter = DateFormatter()
@@ -165,7 +200,7 @@ private let envelopeJSON = #"{"id":"i1","vaultId":"v1","rev":2,"seq":5,"keyVersi
         }
         let client = server.client(store: InMemoryTokenStore(tokens("a1", "r1")))
 
-        let limited = await #expect(throws: APIError.self) { try await client.me() }
+        let limited = await #expect(throws: APIError.self) { try await client.currentSession() }
         #expect(limited?.code == .rateLimited)
         #expect(limited?.retryAfter == 7)
 

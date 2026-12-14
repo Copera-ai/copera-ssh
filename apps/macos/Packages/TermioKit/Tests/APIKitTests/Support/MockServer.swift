@@ -83,7 +83,9 @@ final class MockServer: Sendable {
     let session: URLSession
     private let log = RequestLog()
 
-    var baseURL: URL { URL(string: "https://\(host)/api")! }
+    /// The Copera origin of this server; sync routes are under ``apiPrefix``.
+    var origin: URL { URL(string: "https://\(host)")! }
+    static let apiPrefix = "/public/v1/ssh"
 
     init(handler: @escaping MockURLProtocol.Handler) {
         host = "test-\(UUID().uuidString.lowercased()).example"
@@ -103,22 +105,28 @@ final class MockServer: Sendable {
     var requests: [URLRequest] { log.all }
 
     func requests(path: String) -> [URLRequest] {
-        requests.filter { $0.url?.path() == "/api/\(path)" }
+        requests.filter { $0.url?.path() == "\(Self.apiPrefix)/\(path)" }
     }
 
-    /// A client against this server with fast test timings.
+    /// Requests to `<origin>/oauth/<path>`.
+    func oauthRequests(_ path: String) -> [URLRequest] {
+        requests.filter { $0.url?.path() == "/oauth/\(path)" }
+    }
+
+    /// A client against this server with fast test timings and an injectable clock.
     func client(
         store: any TokenStore,
         timing: SyncEventsTiming = .fast,
-        onSignedOut: (@Sendable () -> Void)? = nil
+        onSignedOut: (@Sendable () -> Void)? = nil,
+        now: @escaping @Sendable () -> Date = { Date() }
     ) -> APIClient {
         APIClient(
-            configuration: APIConfiguration(baseURL: baseURL),
+            configuration: APIConfiguration(origin: origin),
             tokenStore: store,
             session: session,
             onSignedOut: onSignedOut,
             timing: timing,
-            refreshRaceDelay: .milliseconds(20)
+            now: now
         )
     }
 }
@@ -149,9 +157,24 @@ final class Counter: Sendable {
 // MARK: - Request / response helpers
 
 extension URLRequest {
-    var path: String { url?.path() ?? "" }
+    /// The path relative to the sync API prefix (`/vaults`), or the full path for `/oauth/*`.
+    var path: String {
+        let full = url?.path() ?? ""
+        return full.hasPrefix(MockServer.apiPrefix) ? String(full.dropFirst(MockServer.apiPrefix.count)) : full
+    }
     var bearer: String? {
         value(forHTTPHeaderField: "Authorization").map { String($0.dropFirst("Bearer ".count)) }
+    }
+
+    /// `application/x-www-form-urlencoded` body as a dictionary (last value wins).
+    var formBody: [String: String] {
+        guard let httpBody, let text = String(data: httpBody, encoding: .utf8) else { return [:] }
+        var fields: [String: String] = [:]
+        for pair in text.split(separator: "&") {
+            let parts = pair.split(separator: "=", maxSplits: 1).map { String($0).removingPercentEncoding ?? "" }
+            fields[parts[0]] = parts.count > 1 ? parts[1] : ""
+        }
+        return fields
     }
 
     var jsonBody: [String: Any] {
@@ -172,12 +195,17 @@ func apiError(_ request: URLRequest, status: Int, code: String, extra: String = 
     json(request, status: status, headers: headers, #"{"statusCode":\#(status),"error":"E","message":"m","code":"\#(code)"\#(extra)}"#)
 }
 
-let userJSON = #"{"id":"u1","email":"a@b.c","name":"A","hasKeys":false,"createdAt":"2026-01-01T00:00:00.000Z"}"#
+let sessionInfoJSON = #"""
+{"userId":"0123456789abcdef01234567","workspaceId":"aaaaaaaaaaaaaaaaaaaaaaaa","workspaceName":"Acme",\#
+"name":"A","email":"a@b.c","hasKeys":false,"deviceId":null}
+"""#
 
-func sessionJSON(access: String, refresh: String, deviceId: String = "d1") -> String {
-    #"{"user":\#(userJSON),"accessToken":"\#(access)","refreshToken":"\#(refresh)","expiresIn":900,"deviceId":"\#(deviceId)"}"#
+/// A Copera token response.
+func tokenJSON(access: String, refresh: String, expiresIn: Int = 3600) -> String {
+    #"{"access_token":"\#(access)","refresh_token":"\#(refresh)","expires_in":\#(expiresIn),"token_type":"Bearer","scope":"access_ssh"}"#
 }
 
-func tokens(_ access: String, _ refresh: String) -> AuthTokens {
-    AuthTokens(accessToken: access, refreshToken: refresh, deviceId: "d1", userId: "u1")
+/// Tokens valid for an hour from now.
+func tokens(_ access: String, _ refresh: String, expiresAt: Date = Date().addingTimeInterval(3600)) -> AuthTokens {
+    AuthTokens(accessToken: access, refreshToken: refresh, expiresAt: expiresAt)
 }

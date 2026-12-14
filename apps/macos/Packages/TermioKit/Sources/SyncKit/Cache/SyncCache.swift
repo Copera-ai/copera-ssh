@@ -41,7 +41,7 @@ public final class SyncCache: Sendable {
     }
 
     /// `~/Library/Application Support/<bundle id>/`.
-    public static func defaultDirectory(bundleIdentifier: String = Bundle.main.bundleIdentifier ?? "dev.christiancuri.Termio") -> URL {
+    public static func defaultDirectory(bundleIdentifier: String = Bundle.main.bundleIdentifier ?? "ai.copera.ssh") -> URL {
         URL.applicationSupportDirectory.appending(path: bundleIdentifier, directoryHint: .isDirectory)
     }
 
@@ -61,7 +61,7 @@ public final class SyncCache: Sendable {
     /// ``deleteFiles(at:)`` once the database is closed.
     public func wipe() throws {
         try writer.write { db in
-            for table in ["meta", "vaults", "grants", "items", "outbox"] {
+            for table in ["meta", "vaults", "grants", "items", "outbox", "pins"] {
                 try db.execute(sql: "DELETE FROM \(table)")
             }
         }
@@ -122,6 +122,22 @@ public final class SyncCache: Sendable {
                 table.uniqueKey(["vaultId", "itemId"])
             }
         }
+        // P6 sharing model: the cached `Vault` shape changed (access principals, member state,
+        // per-member pins) and v1 shares cannot be opened any more. Cached vaults are dropped
+        // (the next sync refetches them) and a table for the granter pins this device opened
+        // grants with is added, so cached grants still open offline.
+        migrator.registerMigration("v2") { db in
+            for table in ["vaults", "grants", "items", "outbox"] {
+                try db.execute(sql: "DELETE FROM \(table)")
+            }
+            try db.create(table: "pins") { table in
+                table.column("vaultId", .text).notNull()
+                table.column("subjectId", .text).notNull()
+                table.column("kind", .text).notNull()
+                table.column("pin", .blob).notNull()
+                table.primaryKey(["vaultId", "subjectId"])
+            }
+        }
         return migrator
     }
 }
@@ -158,6 +174,16 @@ struct GrantRecord: Codable, Sendable, FetchableRecord, PersistableRecord {
     var grant: Data
 }
 
+/// This user's sealed pin about a granter (`docs/E2E-vaults.md` §7.5), as the server returned
+/// it. It opens only under the label of `kind`.
+struct PinRecord: Codable, Sendable, Equatable, FetchableRecord, PersistableRecord {
+    static let databaseTableName = "pins"
+    var vaultId: String
+    var subjectId: String
+    var kind: String
+    var pin: Data
+}
+
 struct ItemRecord: Codable, Sendable, Equatable, FetchableRecord, PersistableRecord {
     static let databaseTableName = "items"
     var vaultId: String
@@ -189,9 +215,20 @@ struct OutboxRecord: Codable, Sendable, Equatable, FetchableRecord, MutablePersi
 
 /// The account bookkeeping kept for offline unlock: ids and the public/sealed key bundle.
 struct AccountMeta: Codable, Sendable, Equatable {
+    /// Copera workspace member id.
     var userId: String
     var deviceId: String
     var email: String
     var name: String
+    var workspaceId: String
+    var workspaceName: String
     var bundle: APIKeyBundle
+
+    /// The member as last seen online (offline launch).
+    var session: APISession {
+        APISession(
+            userId: userId, workspaceId: workspaceId, workspaceName: workspaceName, name: name, email: email,
+            hasKeys: true, deviceId: deviceId
+        )
+    }
 }

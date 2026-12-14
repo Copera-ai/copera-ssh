@@ -52,7 +52,7 @@ extension SyncCache {
     func deleteVault(_ id: String) throws {
         try writer.write { db in
             for table in ["vaults"] { try db.execute(sql: "DELETE FROM \(table) WHERE id = ?", arguments: [id]) }
-            for table in ["grants", "items", "outbox"] {
+            for table in ["grants", "items", "outbox", "pins"] {
                 try db.execute(sql: "DELETE FROM \(table) WHERE vaultId = ?", arguments: [id])
             }
         }
@@ -68,6 +68,16 @@ extension SyncCache {
 
     func saveGrant(_ grant: APIVaultGrant, vaultId: String) throws {
         let record = try GrantRecord(vaultId: vaultId, keyVersion: grant.keyVersion, grant: JSONEncoder().encode(grant))
+        try writer.write { db in try record.save(db) }
+    }
+
+    // MARK: Pins
+
+    func pin(vaultId: String, subjectId: String) throws -> PinRecord? {
+        try writer.read { db in try PinRecord.fetchOne(db, key: ["vaultId": vaultId, "subjectId": subjectId]) }
+    }
+
+    func savePin(_ record: PinRecord) throws {
         try writer.write { db in try record.save(db) }
     }
 

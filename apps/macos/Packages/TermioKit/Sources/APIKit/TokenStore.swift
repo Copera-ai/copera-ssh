@@ -2,22 +2,23 @@ import Foundation
 import Security
 import Synchronization
 
-/// The signed-in session. Never log any field but ``deviceId`` / ``userId``.
+/// One Copera OAuth grant: a 1 h access token and a rotating refresh token. Never log any field
+/// but ``expiresAt``.
 public struct AuthTokens: Codable, Sendable, Equatable {
     public var accessToken: String
     public var refreshToken: String
-    public var deviceId: String
-    public var userId: String
+    /// When the access token stops working (server `expires_in` from the response time).
+    public var expiresAt: Date
 
-    public init(accessToken: String, refreshToken: String, deviceId: String, userId: String) {
+    public init(accessToken: String, refreshToken: String, expiresAt: Date) {
         self.accessToken = accessToken
         self.refreshToken = refreshToken
-        self.deviceId = deviceId
-        self.userId = userId
+        self.expiresAt = expiresAt
     }
 }
 
-/// Persists the session tokens. Implementations must be safe from any thread.
+/// Persists the grant. Implementations must be safe from any thread; `save` must be durable
+/// when it returns (the refresher relies on it before using a rotated token).
 public protocol TokenStore: Sendable {
     func load() throws -> AuthTokens?
     func save(_ tokens: AuthTokens) throws
@@ -35,7 +36,7 @@ public struct KeychainTokenStore: TokenStore {
     }
 
     /// Protocol constant: changing it signs every existing install out.
-    public static let defaultService = "dev.christiancuri.Termio.auth"
+    public static let defaultService = "ai.copera.ssh.auth"
     /// Protocol constant: the single item's account name.
     public static let defaultAccount = "tokens"
 

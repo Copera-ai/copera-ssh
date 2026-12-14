@@ -6,11 +6,19 @@ import Testing
 import VaultCrypto
 
 @Suite struct AccountTests {
-    @Test func registerSetupAndPersonalVault() async throws {
+    @Test func firstSignInSetupAndPersonalVault() async throws {
         let server = FakeServer()
-        let device = Harness.device(server)
-        try await device.session.register(email: "alice@example.com", password: Harness.password, name: "Alice")
+        let device = Harness.device(server, email: "alice@example.com")
+        try await device.signIn()
         #expect(await device.session.state == .needsKeySetup)
+        let user = try #require(await device.session.user)
+        #expect(user.email == "alice@example.com")
+        #expect(user.workspaceId == FakeServer.workspaceId)
+        #expect(user.workspaceName == FakeServer.workspaceName)
+        #expect(user.userId.count == 24)
+        #expect(!user.hasKeys)
+        #expect(user.deviceId != nil)
+        #expect(await server.devices.count == 1)
 
         let confirmation = try await device.session.beginAccountSetup()
         #expect(confirmation.recoveryKey.split(separator: "-").count == 13)
@@ -31,7 +39,9 @@ import VaultCrypto
         #expect(vaults.count == 1)
         #expect(vaults.first?.kind == .personal)
         #expect(await server.vaults.count == 1)
-        #expect(try await device.api.me().hasKeys)
+        #expect(try await device.api.currentSession().hasKeys)
+        #expect(await device.session.user?.hasKeys == true)
+        #expect(await device.session.user?.workspaceName == FakeServer.workspaceName)
     }
 
     @Test func restoreOnAFreshSessionUnlocksWithoutSetup() async throws {
@@ -76,12 +86,19 @@ import VaultCrypto
         #expect(!device.api.isSignedIn)
     }
 
-    @Test func signOutOnlineDeletesTheServerDevice() async throws {
+    @Test func signOutOnlineDeletesTheServerDeviceAndKillsTheGrant() async throws {
         let server = FakeServer()
         let (device, _) = try await Harness.account(server, email: "logout@example.com")
-        let deviceId = try #require(device.api.storedTokens()?.deviceId)
+        let deviceId = try #require(await device.api.deviceId())
+        let token = try #require(device.api.storedTokens()?.accessToken)
         try await device.session.signOut()
+        #expect(device.api.callCount("signOut") == 1)
         #expect(await server.devices[deviceId] == nil)
+        #expect(await server.grants.isEmpty)
+        await #expect(throws: APIClientError.notSignedIn) { try await server.grant(token) }
+        #expect(try device.keyStore.loadAccountKey() == nil)
+        #expect(await device.session.user == nil)
+        #expect(!device.api.isSignedIn)
     }
 
     @Test func recoveryKeyOnASecondDevice() async throws {
@@ -92,8 +109,8 @@ import VaultCrypto
         try await first.repo.save(.host(host))
         try await first.sync()
 
-        let second = Harness.device(server)
-        try await second.session.signIn(email: "recover@example.com", password: Harness.password)
+        let second = Harness.device(server, email: "recover@example.com")
+        try await second.signIn()
         #expect(await second.session.state == .needsDeviceApproval)
 
         var typo = Array(recoveryKey)
@@ -109,16 +126,17 @@ import VaultCrypto
         #expect(await second.session.state == .ready)
         try await second.sync()
         #expect(try await second.snapshot(vault.id).hosts[host.id]?.label == "Both devices")
-        let deviceId = try #require(second.api.storedTokens()?.deviceId)
+        let deviceId = try #require(await second.api.deviceId())
         #expect(await server.devices[deviceId]?.grant != nil)
     }
 
-    @Test func wrongPasswordIsRejected() async throws {
+    @Test func deniedConsentStaysSignedOut() async throws {
         let server = FakeServer()
-        _ = try await Harness.account(server, email: "pw@example.com")
-        let device = Harness.device(server)
-        await #expect(throws: APIError.self) { try await device.session.signIn(email: "pw@example.com", password: "nope-nope-nope") }
+        let device = Harness.device(server, email: nil)
+        await #expect(throws: CoperaOAuthError.denied("access_denied")) { try await device.signIn() }
         #expect(await device.session.state == .signedOut)
+        #expect(!device.api.isSignedIn)
+        #expect(await server.devices.isEmpty)
     }
 
     @MainActor
@@ -130,8 +148,8 @@ import VaultCrypto
         try await approver.repo.save(.host(host))
         try await approver.sync()
 
-        let newcomer = Harness.device(server)
-        try await newcomer.session.signIn(email: "pair@example.com", password: Harness.password)
+        let newcomer = Harness.device(server, email: "pair@example.com")
+        try await newcomer.signIn()
         #expect(await newcomer.session.state == .needsDeviceApproval)
         let requestFlow = newcomer.session.makePairingRequest()
         requestFlow.start()
@@ -164,8 +182,8 @@ import VaultCrypto
     @Test func pairingDeniedFailsTheRequester() async throws {
         let server = FakeServer()
         let (approver, _) = try await Harness.account(server, email: "deny@example.com")
-        let newcomer = Harness.device(server)
-        try await newcomer.session.signIn(email: "deny@example.com", password: Harness.password)
+        let newcomer = Harness.device(server, email: "deny@example.com")
+        try await newcomer.signIn()
         let requestFlow = newcomer.session.makePairingRequest()
         requestFlow.start()
         try await Harness.waitUntil("request open") { try await !approver.session.openPairingRequests().isEmpty }

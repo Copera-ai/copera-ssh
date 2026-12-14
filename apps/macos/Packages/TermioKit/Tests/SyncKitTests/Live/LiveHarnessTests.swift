@@ -5,16 +5,34 @@ import TermioCore
 import Testing
 import VaultCrypto
 
-/// Two-user end-to-end harness against the real local API (Phase 7 verification). Gated by
-/// `TERMIO_LIVE_API=1`; starts nothing itself. See `docs/sync.md` § Live harness for the commands
-/// (Mongo from `deploy/compose.dev.yml`, `pnpm -F @termio/api dev` with `REGISTRATION_MODE=open`).
-/// Optional: `TERMIO_LIVE_API_URL` (default `http://127.0.0.1:3000/api`), `TERMIO_LIVE_MONGO_DB`
-/// (default `termio-dev`).
+/// Two-member end-to-end harness against the real local API (Phase 7 verification). Gated by
+/// `TERMIO_LIVE_API=1`; starts nothing itself. See `docs/sync.md` § Live harness for the commands.
+/// Sign-in uses Copera tokens minted elsewhere (no browser), three grants of two members that
+/// have no keys yet: `TERMIO_LIVE_ACCESS_TOKEN` / `TERMIO_LIVE_REFRESH_TOKEN` (member A),
+/// `TERMIO_LIVE_A2_ACCESS_TOKEN` / `TERMIO_LIVE_A2_REFRESH_TOKEN` (a second grant of A, its second
+/// device) and `TERMIO_LIVE_B_ACCESS_TOKEN` / `TERMIO_LIVE_B_REFRESH_TOKEN` (member B).
+/// Optional: `TERMIO_LIVE_API_ORIGIN` (the Copera origin, default `http://127.0.0.1:8081`) and
+/// `TERMIO_LIVE_MONGO_URI` (the Copera backend's database; when set, the stored documents are dumped
+/// and checked for plaintext markers).
 @MainActor
 @Suite(.serialized, .enabled(if: ProcessInfo.processInfo.environment["TERMIO_LIVE_API"] == "1"))
 struct LiveHarnessTests {
-    nonisolated static let baseURL = URL(string: ProcessInfo.processInfo.environment["TERMIO_LIVE_API_URL"] ?? "http://127.0.0.1:3000/api")
-    nonisolated static let password = "live-fixture-password-1"
+    nonisolated static let origin = URL(string: ProcessInfo.processInfo.environment["TERMIO_LIVE_API_ORIGIN"] ?? "http://127.0.0.1:8081")
+
+    /// One minted grant from the environment (`TERMIO_LIVE[_<prefix>]_ACCESS_TOKEN` / `_REFRESH_TOKEN`).
+    static func tokens(_ prefix: String?) throws -> (access: String, refresh: String) {
+        let environment = ProcessInfo.processInfo.environment
+        let base = ["TERMIO_LIVE", prefix].compactMap(\.self).joined(separator: "_")
+        let access = try #require(environment["\(base)_ACCESS_TOKEN"], "missing \(base)_ACCESS_TOKEN")
+        let refresh = try #require(environment["\(base)_REFRESH_TOKEN"], "missing \(base)_REFRESH_TOKEN")
+        return (access, refresh)
+    }
+
+    /// Signs `device` in with the minted grant `prefix`.
+    static func signIn(_ device: LiveDevice, tokens prefix: String?) async throws {
+        let grant = try tokens(prefix)
+        try await device.session.signIn(accessToken: grant.access, refreshToken: grant.refresh)
+    }
 
     /// One app install against the live API, with a switch that cuts its network.
     struct LiveDevice {
@@ -35,7 +53,7 @@ struct LiveHarnessTests {
             configuration.protocolClasses = [OfflineURLProtocol.self] + (configuration.protocolClasses ?? [])
             configuration.httpAdditionalHeaders = [OfflineURLProtocol.header: network.id]
             let api = APIClient(
-                configuration: APIConfiguration(baseURL: LiveHarnessTests.baseURL), tokenStore: InMemoryTokenStore(),
+                configuration: APIConfiguration(origin: LiveHarnessTests.origin), tokenStore: InMemoryTokenStore(),
                 session: URLSession(configuration: configuration)
             )
             let keyStore = InMemoryKeyStore()
@@ -62,9 +80,9 @@ struct LiveHarnessTests {
         return Dictionary(uniqueKeysWithValues: confirmation.groupsToConfirm.map { ($0, parts[$0]) })
     }
 
-    static func account(email: String, name: String) async throws -> LiveDevice {
+    static func account(tokens prefix: String?, name: String) async throws -> LiveDevice {
         let device = LiveDevice.make(name: "\(name) Mac")
-        try await device.session.register(email: email, password: password, name: name)
+        try await signIn(device, tokens: prefix)
         #expect(await device.session.state == .needsKeySetup)
         let confirmation = try await device.session.beginAccountSetup()
         try await device.session.completeAccountSetup(confirmedGroups: groups(confirmation))
@@ -76,14 +94,12 @@ struct LiveHarnessTests {
     @Test func twoUsersShareRotateAndLeaveNoPlaintextOnTheServer() async throws {
         let run = String(UInt32.random(in: .min ... .max), radix: 36)
         let marker = "LIVE-PLAINTEXT-\(run)"
-        let emailA = "live-a-\(run)@termio.test"
-        let emailB = "live-b-\(run)@termio.test"
 
-        // 1. Two accounts; a second device for A, approved by pairing (SAS on both sides).
-        let alice = try await Self.account(email: emailA, name: "Alice")
-        let bob = try await Self.account(email: emailB, name: "Bob")
+        // 1. Two members; a second device for A, approved by pairing (SAS on both sides).
+        let alice = try await Self.account(tokens: nil, name: "Alice")
+        let bob = try await Self.account(tokens: "B", name: "Bob")
         let alice2 = LiveDevice.make(name: "Alice Laptop")
-        try await alice2.session.signIn(email: emailA, password: Self.password)
+        try await Self.signIn(alice2, tokens: "A2")
         #expect(await alice2.session.state == .needsDeviceApproval)
         let request = alice2.session.makePairingRequest()
         request.start()
@@ -101,25 +117,32 @@ struct LiveHarnessTests {
         try await Self.waitUntil("paired") { request.state == .approved }
         try await alice2.sync()
 
-        // 2. Shared vault + invitation with the commit-then-reveal code.
+        // 2. Shared vault, B added as a person (access principal); A's app grants B on sync
+        //    (TOFU pin), then both verify security codes (commit-then-reveal) to upgrade the pins.
         let shared = try await alice.repo.createSharedVault(name: "Live \(run)")
-        let invitation = try await alice.repo.invite(email: emailB, role: .editor, to: shared.id)
-        let bobInvitation = try #require(try await bob.repo.invitations().incoming.first { $0.id == invitation.id })
-        let ownerFlow = try await alice.repo.ownerInvitationFlow(for: invitation)
-        let inviteeFlow = try await bob.repo.inviteeInvitationFlow(for: bobInvitation)
-        ownerFlow.pollInterval = .milliseconds(200)
-        inviteeFlow.pollInterval = .milliseconds(200)
-        ownerFlow.start()
-        await inviteeFlow.accept()
+        let bobId = try #require(await bob.session.user?.userId)
+        try await alice.repo.addAccess(.user, id: bobId, role: .editor, to: shared.id)
+        try await alice.sync()
+        try await bob.sync()
+        let verification = try await alice.repo.startVerification(with: bobId, in: shared.id)
+        let bobVerification = try #require(try await bob.repo.verifications().incoming.first { $0.id == verification.id })
+        let initiatorFlow = try await alice.repo.verificationFlow(for: verification)
+        let responderFlow = try await bob.repo.verificationFlow(for: bobVerification)
+        initiatorFlow.pollInterval = .milliseconds(200)
+        responderFlow.pollInterval = .milliseconds(200)
+        initiatorFlow.start()
+        await responderFlow.accept()
         try await Self.waitUntil("security codes") {
-            if case .showCode = ownerFlow.state, case .showCode = inviteeFlow.state { return true }
+            if case .showCode = initiatorFlow.state, case .showCode = responderFlow.state { return true }
             return false
         }
-        guard case let .showCode(ownerCode) = ownerFlow.state, case let .showCode(inviteeCode) = inviteeFlow.state else { return }
-        #expect(ownerCode == inviteeCode)
-        await ownerFlow.confirmCodesMatch()
-        await inviteeFlow.confirmCodesMatch()
-        try await Self.waitUntil("membership") { ownerFlow.state == .completed && inviteeFlow.state == .completed }
+        guard case let .showCode(initiatorCode) = initiatorFlow.state, case let .showCode(responderCode) = responderFlow.state else {
+            return
+        }
+        #expect(initiatorCode == responderCode)
+        await initiatorFlow.confirmCodesMatch()
+        await responderFlow.confirmCodesMatch()
+        try await Self.waitUntil("verified") { initiatorFlow.state == .completed && responderFlow.state == .completed }
         try await bob.sync()
         #expect(try await bob.repo.vaults().contains { $0.id == shared.id })
         let bobReadOnly = try await bob.repo.status(of: shared.id)?.readOnly
@@ -181,8 +204,7 @@ struct LiveHarnessTests {
         var bobPending = bobEdit
         bobPending.label = "\(marker)-orphan"
         try await bob.repo.save(.host(bobPending))
-        let bobId = try #require(bob.api.storedTokens()?.userId)
-        try await alice.repo.removeMember(bobId, from: shared.id)
+        try await alice.repo.removeAccess(.user, id: bobId, from: shared.id)
         let keyVersion = try await alice.repo.info(of: shared.id)?.keyVersion
         #expect(keyVersion == 2)
         let afterRemoval = TermioCore.Host(vaultID: shared.id, address: "after.example.com", label: "\(marker)-after")
@@ -198,19 +220,20 @@ struct LiveHarnessTests {
         #expect(orphaned.first?.lostAccess == true)
         #expect(orphaned.first?.items.count == 1)
 
-        // 6. Nothing the server stores contains a known plaintext marker.
-        let dump = try Self.mongoDump()
-        #expect(dump.contains(emailA), "the dump must include the test account (positive control)")
-        #expect(!dump.contains(marker), "plaintext marker found in the server database")
-        #expect(!dump.contains("edited by alice"))
+        // 6. Nothing the server stores contains a known plaintext marker (needs database access).
+        if let uri = ProcessInfo.processInfo.environment["TERMIO_LIVE_MONGO_URI"] {
+            let dump = try Self.mongoDump(uri: uri)
+            #expect(dump.contains(shared.id.rawValue), "the dump must include the shared vault (positive control)")
+            #expect(!dump.contains(marker), "plaintext marker found in the server database")
+            #expect(!dump.contains("edited by alice"))
+        }
 
         for device in [alice, alice2, bob] { try await device.session.signOut(force: true) }
     }
 
-    /// Every document of the API database, binary fields decoded as raw bytes (latin1) so a
-    /// plaintext marker inside a stored blob would show up.
-    static func mongoDump() throws -> String {
-        let database = ProcessInfo.processInfo.environment["TERMIO_LIVE_MONGO_DB"] ?? "termio-dev"
+    /// Every document of the database at `uri`, binary fields decoded as raw bytes (latin1) so a
+    /// plaintext marker inside a stored blob would show up. Needs `mongosh` on the PATH.
+    static func mongoDump(uri: String) throws -> String {
         let script = """
         function w(v){ if (v === null || v === undefined) return '';
           if (v instanceof Binary) return v.buffer.toString('latin1');
@@ -221,13 +244,9 @@ struct LiveHarnessTests {
         const out = []; for (const c of db.getCollectionNames()) { db.getCollection(c).find().forEach(d => out.push(c + ':' + w(d))); }
         print(out.join('\\n'));
         """
-        let root = URL(filePath: #filePath).deletingLastPathComponent().appending(path: "../../../../../../..").standardized
         let process = Process()
         process.executableURL = URL(filePath: "/usr/bin/env")
-        process.arguments = [
-            "docker", "compose", "-f", root.appending(path: "deploy/compose.dev.yml").path, "exec", "-T", "mongo",
-            "mongosh", "--quiet", database, "--eval", script,
-        ]
+        process.arguments = ["mongosh", "--quiet", uri, "--eval", script]
         var environment = ProcessInfo.processInfo.environment
         environment["PATH"] = "/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin"
         process.environment = environment

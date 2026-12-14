@@ -17,7 +17,7 @@ extension AccountSession {
 
     /// Open requests of other devices (for the approval prompt).
     public func openPairingRequests() async throws -> [APIPairingRequest] {
-        let current = api.storedTokens()?.deviceId
+        let current = binding?.deviceId.string
         return try await api.openPairings().filter { $0.deviceId != current }
     }
 
@@ -113,17 +113,17 @@ public final class DevicePairingRequestFlow {
 
     /// Opens the grant with the `E_pub` kept at the reveal step, verifies MK (§4.5) and unlocks.
     private func finish(grant: APIDeviceGrant, requester: PairingRequester) async throws {
-        guard let tokens = session.api.storedTokens(), let bundle = try await session.api.keyBundle() else {
+        guard let binding = await session.binding, let bundle = try await session.api.keyBundle() else {
             throw SyncError.notSignedIn
         }
-        let deviceId = try Codec.objectId(tokens.deviceId)
+        let deviceId = binding.deviceId
         let accountKey: AccountKey
         do {
             accountKey = try requester.openGrant(Codec.deviceGrant(grant), deviceId: deviceId)
         } catch {
             throw SyncError.keysDoNotMatchAccount
         }
-        let user = try await session.api.me()
+        let user = try await session.currentSession()
         try await session.finishUnlock(accountKey: accountKey, user: user, deviceId: deviceId, bundle: bundle)
         state = .approved
     }

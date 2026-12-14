@@ -8,15 +8,15 @@ import Testing
     }
 
     @Test func configurationFromBundleWithoutKeyIsNil() {
-        #expect(APIConfiguration.fromBundle(Bundle(for: MockURLProtocol.self)).baseURL == nil)
-        #expect(APIConfiguration(baseURL: URL(string: "http://127.0.0.1:3000/api")).baseURL?.path() == "/api")
+        #expect(APIConfiguration.fromBundle(Bundle(for: MockURLProtocol.self), environment: [:]).baseURL == nil)
+        #expect(APIConfiguration(origin: URL(string: "http://127.0.0.1:3000")).baseURL?.path() == "/public/v1/ssh")
     }
 
     @Test func lenientEnums() throws {
         #expect(try decode([APIRole].self, #"["owner","admin","viewer"]"#) == [.owner, .unknown, .viewer])
         #expect(try decode([APIVaultKind].self, #"["shared","team"]"#) == [.shared, .unknown])
         #expect(try decode([APIPlatform].self, #"["macos","ios","web"]"#) == [.macos, .unknown, .web])
-        #expect(try decode([APIInvitationStatus].self, #"["completed","paused"]"#) == [.completed, .unknown])
+        #expect(try decode([APIVerificationStatus].self, #"["completed","paused"]"#) == [.completed, .unknown])
         #expect(try decode([APIPairingStatus].self, #"["approved","weird"]"#) == [.approved, .unknown])
         #expect(try decode([APIMembershipReason].self, #"["member-added","renamed"]"#) == [.memberAdded, .unknown])
         #expect(try decode([APIErrorCode].self, #"["READ_ONLY","NOPE"]"#) == [.readOnly, .unknown])
@@ -31,14 +31,7 @@ import Testing
         #expect(devices.first?.appVersion == nil)
     }
 
-    @Test func invitationAndPairingDecode() throws {
-        let invite = try decode(APIInvitation.self, #"""
-        {"id":"i1","vaultId":"v1","vaultName":"Team","role":"editor","inviterId":"u1","inviterEmail":"a@b.c",
-         "inviteeEmail":"b@b.c","inviteeId":null,"ownerPublicKey":"P","inviteePublicKey":null,"commitment":null,
-         "ownerNonce":null,"inviteeNonce":null,"status":"pending","createdAt":"t","expiresAt":"t","roundExpiresAt":null}
-        """#)
-        #expect(invite.role == .editor && invite.status == .pending && invite.inviteeId == nil)
-
+    @Test func pairingDecode() throws {
         let pairing = try decode(APIPairingRequest.self, #"""
         {"id":"p1","deviceId":"d1","deviceName":"Mac","devicePublicKey":"P","commitment":"C","approverDeviceId":null,
          "approverPublicKey":null,"nonce":null,"grant":{"approverPublicKey":"A","wrap":"W"},"status":"approved","expiresAt":"t"}
@@ -48,11 +41,14 @@ import Testing
 
     @Test func requestEncodingUsesContractFieldNames() throws {
         let body = try JSONEncoder().encode(APIRotateVaultRequest(
-            fromKeyVersion: 1, keyVersion: 2, removeUserIds: ["u2"],
-            grants: [], items: [APIRotateItem(id: "i1", baseRev: 3, blob: "B")]
+            fromKeyVersion: 1, keyVersion: 2, grants: [], pendingUserIds: ["u2"],
+            items: [APIRotateItem(id: "i1", baseRev: 3, blob: "B")]
         ))
         let object = try #require(try JSONSerialization.jsonObject(with: body) as? [String: Any])
-        #expect(Set(object.keys) == ["fromKeyVersion", "keyVersion", "removeUserIds", "grants", "items"])
+        #expect(Set(object.keys) == ["fromKeyVersion", "keyVersion", "grants", "pendingUserIds", "items"])
+        #expect(object["pendingUserIds"] as? [String] == ["u2"])
+        let item = try #require((object["items"] as? [[String: Any]])?.first)
+        #expect(Set(item.keys) == ["id", "baseRev", "blob"])
     }
 
     @Test func base64URLHasNoPadding() {
@@ -62,9 +58,10 @@ import Testing
 
     @Test func inMemoryTokenStoreRoundTrips() throws {
         let store = InMemoryTokenStore()
+        let saved = tokens("a", "r")
         #expect(try store.load() == nil)
-        try store.save(tokens("a", "r"))
-        #expect(try store.load() == tokens("a", "r"))
+        try store.save(saved)
+        #expect(try store.load() == saved)
         try store.clear()
         #expect(try store.load() == nil)
     }

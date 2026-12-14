@@ -145,7 +145,7 @@ import Testing
     }
 
     @Test func keychainServiceIsTheProtocolConstant() {
-        #expect(KeychainKeyStore().service == "dev.christiancuri.Termio.keys")
+        #expect(KeychainKeyStore().service == "ai.copera.ssh.keys")
     }
 
     /// Live round trip against the real keychain and Secure Enclave. Opt in with

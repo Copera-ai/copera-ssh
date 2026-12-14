@@ -108,15 +108,24 @@ public struct VaultGrant: Sendable, Equatable {
             guard granterId == memberId else { throw VaultCryptoError.untrustedGranter }
             return try Self.openRaw(self, vaultId: vaultId, member: member, granterPublicKey: member.publicKeyData)
         case let .ownerPin(pin, ownerId, accountKey):
-            guard granterId == ownerId, let pin else { throw VaultCryptoError.untrustedGranter }
-            guard let ownerKey = try? Pin.open(pin, accountKey: accountKey, vaultId: vaultId, subjectUserId: ownerId) else {
-                throw VaultCryptoError.untrustedGranter
-            }
-            do {
-                return try Self.openRaw(self, vaultId: vaultId, member: member, granterPublicKey: ownerKey)
-            } catch VaultCryptoError.authentication {
-                throw VaultCryptoError.untrustedGranter
-            }
+            return try openPinned(vaultId: vaultId, member: member, pin: pin, kind: .verified, pinnedGranterId: ownerId, accountKey: accountKey)
+        case let .granterPin(pin, kind, pinnedGranterId, accountKey):
+            return try openPinned(vaultId: vaultId, member: member, pin: pin, kind: kind, pinnedGranterId: pinnedGranterId, accountKey: accountKey)
+        }
+    }
+
+    // swiftlint:disable:next function_parameter_count
+    private func openPinned(
+        vaultId: ObjectId, member: IdentityKey, pin: Data?, kind: Pin.Kind, pinnedGranterId: ObjectId, accountKey: AccountKey
+    ) throws -> VaultKey {
+        guard granterId == pinnedGranterId, let pin else { throw VaultCryptoError.untrustedGranter }
+        guard let granterKey = try? Pin.open(pin, kind: kind, accountKey: accountKey, vaultId: vaultId, subjectUserId: pinnedGranterId) else {
+            throw VaultCryptoError.untrustedGranter
+        }
+        do {
+            return try Self.openRaw(self, vaultId: vaultId, member: member, granterPublicKey: granterKey)
+        } catch VaultCryptoError.authentication {
+            throw VaultCryptoError.untrustedGranter
         }
     }
 }
@@ -128,6 +137,11 @@ public enum VaultTrustAnchor: Sendable {
     /// Shared vault: the member's `ownerPin` (nil if the server has none), opened with this
     /// account's wrapKey. `ownerId` is the vault owner's user id.
     case ownerPin(Data?, ownerId: ObjectId, accountKey: AccountKey)
+    /// Shared vault, rev 2: this member's own pin (of either kind) for the grant's granter, an
+    /// owner or manager of the vault. The caller checks the granter's role in the member list;
+    /// this layer checks that `grant.granterId == granterId` and that the grant opens with the
+    /// pinned key.
+    case granterPin(Data?, kind: Pin.Kind, granterId: ObjectId, accountKey: AccountKey)
 }
 
 /// `localMaxKeyVersion` and the stale-item rule (§6.4, §8.4).
@@ -171,26 +185,58 @@ public enum KeyVersionPolicy {
     }
 }
 
-/// Member pins (§7.5): `seal(wrapKey of the pinning user, "pin", vaultId ‖ subjectUserId, IK_pub)`.
+/// Pins (§7.5): `seal(wrapKey of the pinning user, L, vaultId ‖ subjectUserId, IK_pub)` with
+/// `L = "pin"` for a verified pin and `L = "pin-tofu"` for a trust-on-first-use pin.
 public enum Pin {
     public static let sealedSize = 94
 
-    public static func seal(accountKey: AccountKey, vaultId: ObjectId, subjectUserId: ObjectId, subjectPublicKey: Data) throws -> Data {
-        try Seal.seal(P256Codec.validatedPublicKey(subjectPublicKey), key: accountKey.wrapKey, label: .pin, context: vaultId.bytes + subjectUserId.bytes)
+    /// Trust level of a pin. The label, not a server field, carries it: a pin opens only with
+    /// the label it was sealed under. Raw values are the API's `kind` strings.
+    public enum Kind: String, Sendable, CaseIterable {
+        /// Written after a security-code comparison (§7). Label `pin`.
+        case verified
+        /// Written automatically the first time a subject's key is needed (§7.6). Label `pin-tofu`.
+        case tofu
+
+        public var label: Seal.Label {
+            switch self {
+            case .verified: .pin
+            case .tofu: .pinTofu
+            }
+        }
+
+        /// Parses the API's `kind` string; anything else is `invalidInput`.
+        public static func parse(_ value: String) throws -> Kind {
+            guard let kind = Kind(rawValue: value) else { throw VaultCryptoError.invalidInput("unknown pin kind") }
+            return kind
+        }
+    }
+
+    public static func seal(
+        kind: Kind = .verified, accountKey: AccountKey, vaultId: ObjectId, subjectUserId: ObjectId, subjectPublicKey: Data
+    ) throws -> Data {
+        try Seal.seal(
+            P256Codec.validatedPublicKey(subjectPublicKey), key: accountKey.wrapKey, label: kind.label,
+            context: vaultId.bytes + subjectUserId.bytes
+        )
     }
 
     static func seal(
-        accountKey: AccountKey, vaultId: ObjectId, subjectUserId: ObjectId, subjectPublicKey: Data, nonce: AES.GCM.Nonce
+        kind: Kind = .verified, accountKey: AccountKey, vaultId: ObjectId, subjectUserId: ObjectId, subjectPublicKey: Data,
+        nonce: AES.GCM.Nonce
     ) throws -> Data {
         try Seal.seal(
-            P256Codec.validatedPublicKey(subjectPublicKey), key: accountKey.wrapKey, label: .pin,
+            P256Codec.validatedPublicKey(subjectPublicKey), key: accountKey.wrapKey, label: kind.label,
             context: vaultId.bytes + subjectUserId.bytes, nonce: nonce
         )
     }
 
-    /// The pinned 65-byte identity public key.
-    public static func open(_ pin: Data, accountKey: AccountKey, vaultId: ObjectId, subjectUserId: ObjectId) throws -> Data {
-        let key = try Seal.open(pin, key: accountKey.wrapKey, label: .pin, context: vaultId.bytes + subjectUserId.bytes)
+    /// The pinned 65-byte identity public key. A pin opened with the other kind's label fails
+    /// with `authentication`.
+    public static func open(
+        _ pin: Data, kind: Kind = .verified, accountKey: AccountKey, vaultId: ObjectId, subjectUserId: ObjectId
+    ) throws -> Data {
+        let key = try Seal.open(pin, key: accountKey.wrapKey, label: kind.label, context: vaultId.bytes + subjectUserId.bytes)
         return try P256Codec.validatedPublicKey(key)
     }
 

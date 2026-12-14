@@ -20,16 +20,20 @@ enum TagList {
 extension SyncedVaultRepository {
     // MARK: Grants (§6.2, §6.4)
 
-    func trustAnchor(for info: APIVault) throws -> VaultTrustAnchor {
-        if info.ownerId == context.userId.string { return .selfGranted }
-        let pin = try info.me.ownerPin.map { try Codec.bytes($0, "owner pin") }
-        return try .ownerPin(pin, ownerId: Codec.objectId(info.ownerId), accountKey: context.accountKey)
+    /// §6.2: own IK for a self-grant, otherwise this user's cached pin about the granter (of
+    /// either kind, opened only under its own label). No pin → `untrustedGranter`.
+    func trustAnchor(for grant: APIVaultGrant, info: APIVault) throws -> VaultTrustAnchor {
+        if grant.granterId == context.userId.string { return .selfGranted }
+        guard let cached = cachedGranterPin(vaultId: info.id, granterId: grant.granterId) else {
+            throw VaultCryptoError.untrustedGranter
+        }
+        return try .granterPin(cached.pin, kind: cached.kind, granterId: Codec.objectId(grant.granterId), accountKey: context.accountKey)
     }
 
     func openGrant(_ grant: APIVaultGrant, info: APIVault) throws -> VaultKey {
         try Codec.vaultGrant(grant).open(
             vaultId: Codec.objectId(info.id), member: context.identityKey, memberId: context.userId,
-            trustAnchor: trustAnchor(for: info)
+            trustAnchor: trustAnchor(for: grant, info: info)
         )
     }
 
@@ -40,12 +44,24 @@ extension SyncedVaultRepository {
         for grant in grants {
             if let key = try? openGrant(grant, info: runtime.info) { runtime.keys[grant.keyVersion] = key }
         }
-        if runtime.currentKey == nil { classifyCurrentGrant(&runtime) }
+        if runtime.info.me.state == .pending {
+            runtime.phase = .waitingForAccess
+        } else if runtime.currentKey == nil {
+            classifyCurrentGrant(&runtime)
+        }
     }
 
     /// Opens the member's current grant and applies the `localMaxKeyVersion` rule. Sets the
-    /// phase for every failure the UI must show.
-    func acceptCurrentGrant(_ runtime: inout VaultRuntime) {
+    /// phase for every failure the UI must show. `block` comes from ``grantBlock(for:)``.
+    func acceptCurrentGrant(_ runtime: inout VaultRuntime, block: VaultSyncStatus.Phase? = nil) {
+        if runtime.info.me.state == .pending {
+            runtime.phase = .waitingForAccess
+            return
+        }
+        if let block {
+            runtime.phase = block
+            return
+        }
         guard let grant = runtime.info.me.grant else {
             runtime.phase = .waitingForKey
             return
@@ -54,7 +70,7 @@ extension SyncedVaultRepository {
         do {
             key = try openGrant(grant, info: runtime.info)
         } catch VaultCryptoError.untrustedGranter {
-            runtime.phase = .waitingForVerification
+            runtime.phase = .granterKeyChanged(userId: grant.granterId)
             return
         } catch {
             runtime.phase = .error("The vault key does not open.")
@@ -70,9 +86,10 @@ extension SyncedVaultRepository {
         }
         runtime.keys[grant.keyVersion] = key
         try? cache.saveGrant(grant, vaultId: runtime.info.id)
-        if case .waitingForVerification = runtime.phase { runtime.phase = .syncing }
-        if case .waitingForKey = runtime.phase { runtime.phase = .syncing }
-        if case .error = runtime.phase { runtime.phase = .syncing }
+        switch runtime.phase {
+        case .waitingForAccess, .granterKeyChanged, .waitingForKey, .error: runtime.phase = .syncing
+        default: break
+        }
     }
 
     /// Offline variant: only sets the phase from the cached grant without persisting anything.
@@ -81,7 +98,7 @@ extension SyncedVaultRepository {
         do {
             _ = try openGrant(grant, info: runtime.info)
         } catch VaultCryptoError.untrustedGranter {
-            runtime.phase = .waitingForVerification
+            runtime.phase = .granterKeyChanged(userId: grant.granterId)
         } catch {
             runtime.phase = .error("The vault key does not open.")
         }

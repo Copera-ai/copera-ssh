@@ -1,28 +1,44 @@
 import Foundation
 
-// Mirrors `packages/common/src/contracts/vaults.ts`.
+// `docs/api-sharing.md`: vaults, access, members, grants, pins, rotation.
 
-/// `VaultKind`. Unknown server values decode to ``unknown``.
-public enum APIVaultKind: String, Codable, Sendable, Equatable, CaseIterable {
-    case personal
-    case shared
-    case unknown
+/// A string enum whose unknown server values decode to ``unknown`` (forward compatibility).
+public protocol LenientStringEnum: RawRepresentable, Codable, Sendable, Equatable, CaseIterable where RawValue == String {
+    static var unknown: Self { get }
+}
 
+extension LenientStringEnum {
     public init(from decoder: any Decoder) throws {
         self = Self(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .unknown
     }
 }
 
-/// `VaultRole`. Unknown server values decode to ``unknown``.
-public enum APIRole: String, Codable, Sendable, Equatable, CaseIterable {
-    case owner
-    case editor
-    case viewer
-    case unknown
+public enum APIVaultKind: String, LenientStringEnum {
+    case personal, shared, unknown
+}
 
-    public init(from decoder: any Decoder) throws {
-        self = Self(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .unknown
-    }
+/// Effective role in a vault, highest first.
+public enum APIRole: String, LenientStringEnum {
+    case owner, manager, editor, viewer, unknown
+
+    /// Owner or manager: may change access, grant, rotate.
+    public var isManagerOrAbove: Bool { self == .owner || self == .manager }
+    /// May write items.
+    public var canWrite: Bool { self == .owner || self == .manager || self == .editor }
+}
+
+/// `pending` = no grant yet; `active` = holds the vault key at the current `keyVersion`.
+public enum APIMemberState: String, LenientStringEnum {
+    case pending, active, unknown
+}
+
+public enum APIPrincipalType: String, LenientStringEnum {
+    case user, team, unknown
+}
+
+/// Pin kind: the label the pin is sealed under (`docs/E2E-vaults.md` §7.5).
+public enum APIPinKind: String, LenientStringEnum {
+    case verified, tofu, unknown
 }
 
 public struct APIVaultGrant: Codable, Sendable, Equatable {
@@ -41,41 +57,67 @@ public struct APIVaultGrant: Codable, Sendable, Equatable {
     }
 }
 
-public struct APIMember: Codable, Sendable, Equatable {
-    public var userId: String
-    public var email: String
+/// The caller's pin about one member.
+public struct APIPin: Codable, Sendable, Equatable {
+    public var kind: APIPinKind
+    /// `b64(94)`.
+    public var pin: String
+    public var updatedAt: String
+
+    public init(kind: APIPinKind, pin: String, updatedAt: String) {
+        self.kind = kind
+        self.pin = pin
+        self.updatedAt = updatedAt
+    }
+}
+
+/// Why a person is a member: a direct `user` entry or a team.
+public struct APISource: Codable, Sendable, Equatable {
+    public var principalType: APIPrincipalType
+    public var principalId: String
     public var name: String
     public var role: APIRole
-    /// Null before the user's key setup.
-    public var identityPublicKey: String?
-    public var joinedAt: String
-    /// Only in the caller's own record.
-    public var grant: APIVaultGrant?
-    /// Only to that member (own record).
-    public var ownerPin: String?
-    /// Only to the owner.
-    public var memberPin: String?
 
-    public init(
-        userId: String,
-        email: String,
-        name: String,
-        role: APIRole,
-        identityPublicKey: String? = nil,
-        joinedAt: String,
-        grant: APIVaultGrant? = nil,
-        ownerPin: String? = nil,
-        memberPin: String? = nil
-    ) {
-        self.userId = userId
-        self.email = email
+    public init(principalType: APIPrincipalType, principalId: String, name: String, role: APIRole) {
+        self.principalType = principalType
+        self.principalId = principalId
         self.name = name
         self.role = role
+    }
+}
+
+public struct APIMember: Codable, Sendable, Equatable {
+    public var userId: String
+    public var name: String
+    public var email: String
+    public var role: APIRole
+    public var state: APIMemberState
+    public var sources: [APISource]
+    /// `nil`: no key bundle yet ("Not set up yet").
+    public var identityPublicKey: String?
+    public var joinedAt: String
+    public var grantedAt: String?
+    /// Only in the caller's own record.
+    public var grant: APIVaultGrant?
+    /// The caller's pin about this member; `nil` in the caller's own record.
+    public var pin: APIPin?
+
+    public init(
+        userId: String, name: String, email: String, role: APIRole, state: APIMemberState = .active,
+        sources: [APISource] = [], identityPublicKey: String? = nil, joinedAt: String, grantedAt: String? = nil,
+        grant: APIVaultGrant? = nil, pin: APIPin? = nil
+    ) {
+        self.userId = userId
+        self.name = name
+        self.email = email
+        self.role = role
+        self.state = state
+        self.sources = sources
         self.identityPublicKey = identityPublicKey
         self.joinedAt = joinedAt
+        self.grantedAt = grantedAt
         self.grant = grant
-        self.ownerPin = ownerPin
-        self.memberPin = memberPin
+        self.pin = pin
     }
 }
 
@@ -87,23 +129,18 @@ public struct APIVault: Codable, Sendable, Equatable {
     public var keyVersion: Int
     public var changeSeq: Int
     public var rotationPending: Bool
+    /// Members in any state.
     public var memberCount: Int
+    /// Members waiting for a grant.
+    public var pendingCount: Int
     public var createdAt: String
     public var updatedAt: String
     /// The caller's own member record.
     public var me: APIMember
 
     public init(
-        id: String,
-        name: String,
-        kind: APIVaultKind,
-        ownerId: String,
-        keyVersion: Int,
-        changeSeq: Int,
-        rotationPending: Bool,
-        memberCount: Int,
-        createdAt: String,
-        updatedAt: String,
+        id: String, name: String, kind: APIVaultKind, ownerId: String, keyVersion: Int, changeSeq: Int,
+        rotationPending: Bool, memberCount: Int, pendingCount: Int = 0, createdAt: String, updatedAt: String,
         me: APIMember
     ) {
         self.id = id
@@ -114,6 +151,7 @@ public struct APIVault: Codable, Sendable, Equatable {
         self.changeSeq = changeSeq
         self.rotationPending = rotationPending
         self.memberCount = memberCount
+        self.pendingCount = pendingCount
         self.createdAt = createdAt
         self.updatedAt = updatedAt
         self.me = me
@@ -135,16 +173,41 @@ public struct APICreateVaultRequest: Codable, Sendable, Equatable {
     }
 }
 
-/// `POST /vaults/:id/members/:userId/grant` ✱
-public struct APIGrantMemberRequest: Codable, Sendable, Equatable {
-    public var inviteId: String
-    public var grant: APIVaultGrant
-    public var memberPin: String
+/// One access principal of a shared vault.
+public struct APIAccessEntry: Codable, Sendable, Equatable {
+    public var principalType: APIPrincipalType
+    public var principalId: String
+    public var name: String
+    public var role: APIRole
+    /// Teams: active non-guest participants; users: `nil`.
+    public var memberCount: Int?
+    public var addedBy: String
+    public var addedAt: String
 
-    public init(inviteId: String, grant: APIVaultGrant, memberPin: String) {
-        self.inviteId = inviteId
-        self.grant = grant
-        self.memberPin = memberPin
+    public init(
+        principalType: APIPrincipalType, principalId: String, name: String, role: APIRole, memberCount: Int? = nil,
+        addedBy: String, addedAt: String
+    ) {
+        self.principalType = principalType
+        self.principalId = principalId
+        self.name = name
+        self.role = role
+        self.memberCount = memberCount
+        self.addedBy = addedBy
+        self.addedAt = addedAt
+    }
+}
+
+/// `PUT /vaults/:id/access` ✱
+public struct APIPutAccessRequest: Codable, Sendable, Equatable {
+    public var principalType: APIPrincipalType
+    public var principalId: String
+    public var role: APIRole
+
+    public init(principalType: APIPrincipalType, principalId: String, role: APIRole) {
+        self.principalType = principalType
+        self.principalId = principalId
+        self.role = role
     }
 }
 
@@ -160,25 +223,23 @@ public struct APIRotateItem: Codable, Sendable, Equatable {
     }
 }
 
-/// `POST /vaults/:id/rotate` ✱
+/// `POST /vaults/:id/rotate` ✱. `grants` ∪ `pendingUserIds` = exactly the active members.
 public struct APIRotateVaultRequest: Codable, Sendable, Equatable {
     public var fromKeyVersion: Int
     public var keyVersion: Int
-    public var removeUserIds: [String]
     public var grants: [APIVaultGrant]
+    /// Active members whose identity key changed: set back to `pending` (no grant).
+    public var pendingUserIds: [String]
     public var items: [APIRotateItem]
 
     public init(
-        fromKeyVersion: Int,
-        keyVersion: Int,
-        removeUserIds: [String],
-        grants: [APIVaultGrant],
+        fromKeyVersion: Int, keyVersion: Int, grants: [APIVaultGrant], pendingUserIds: [String] = [],
         items: [APIRotateItem]
     ) {
         self.fromKeyVersion = fromKeyVersion
         self.keyVersion = keyVersion
-        self.removeUserIds = removeUserIds
         self.grants = grants
+        self.pendingUserIds = pendingUserIds
         self.items = items
     }
 }

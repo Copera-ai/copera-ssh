@@ -1,94 +1,6 @@
 import Foundation
 
-// Mirrors `packages/common/src/contracts/{invites,items,sync}.ts`.
-
-/// `InvitationStatus`. Unknown server values decode to ``unknown``.
-public enum APIInvitationStatus: String, Codable, Sendable, Equatable, CaseIterable {
-    case pending
-    case accepted
-    case responded
-    case revealed
-    case completed
-    case declined
-    case cancelled
-    case expired
-    case unknown
-
-    public init(from decoder: any Decoder) throws {
-        self = Self(rawValue: try decoder.singleValueContainer().decode(String.self)) ?? .unknown
-    }
-}
-
-public struct APIInvitation: Codable, Sendable, Equatable {
-    public var id: String
-    public var vaultId: String
-    public var vaultName: String
-    public var role: APIRole
-    public var inviterId: String
-    public var inviterEmail: String
-    public var inviteeEmail: String
-    public var inviteeId: String?
-    public var ownerPublicKey: String
-    public var inviteePublicKey: String?
-    public var commitment: String?
-    public var ownerNonce: String?
-    public var inviteeNonce: String?
-    public var status: APIInvitationStatus
-    public var createdAt: String
-    public var expiresAt: String
-    public var roundExpiresAt: String?
-
-    public init(
-        id: String,
-        vaultId: String,
-        vaultName: String,
-        role: APIRole,
-        inviterId: String,
-        inviterEmail: String,
-        inviteeEmail: String,
-        inviteeId: String? = nil,
-        ownerPublicKey: String,
-        inviteePublicKey: String? = nil,
-        commitment: String? = nil,
-        ownerNonce: String? = nil,
-        inviteeNonce: String? = nil,
-        status: APIInvitationStatus,
-        createdAt: String,
-        expiresAt: String,
-        roundExpiresAt: String? = nil
-    ) {
-        self.id = id
-        self.vaultId = vaultId
-        self.vaultName = vaultName
-        self.role = role
-        self.inviterId = inviterId
-        self.inviterEmail = inviterEmail
-        self.inviteeEmail = inviteeEmail
-        self.inviteeId = inviteeId
-        self.ownerPublicKey = ownerPublicKey
-        self.inviteePublicKey = inviteePublicKey
-        self.commitment = commitment
-        self.ownerNonce = ownerNonce
-        self.inviteeNonce = inviteeNonce
-        self.status = status
-        self.createdAt = createdAt
-        self.expiresAt = expiresAt
-        self.roundExpiresAt = roundExpiresAt
-    }
-}
-
-/// `GET /invites`.
-public struct APIInvites: Codable, Sendable, Equatable {
-    /// Invitations to the caller.
-    public var incoming: [APIInvitation]
-    /// Invitations the caller sent.
-    public var outgoing: [APIInvitation]
-
-    public init(incoming: [APIInvitation], outgoing: [APIInvitation]) {
-        self.incoming = incoming
-        self.outgoing = outgoing
-    }
-}
+// `docs/api.md`, "Items and sync" and "Events".
 
 public struct APIItemEnvelope: Codable, Sendable, Equatable {
     public var id: String
@@ -200,12 +112,16 @@ public enum APIMembershipReason: String, Codable, Sendable, Equatable, CaseItera
     case created
     case updated
     case deleted
+    case accessChanged = "access-changed"
     case memberAdded = "member-added"
+    case grantNeeded = "grant-needed"
+    case memberGranted = "member-granted"
     case memberRemoved = "member-removed"
     case memberLeft = "member-left"
     case roleChanged = "role-changed"
     case pinUpdated = "pin-updated"
     case rotated
+    case ownerChanged = "owner-changed"
     case unknown
 
     public init(from decoder: any Decoder) throws {
