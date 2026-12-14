@@ -2,7 +2,8 @@ import APIKit
 import SwiftUI
 import TermioCore
 
-/// Settings › Account: sign in to sync, or the signed-in account, its devices and recovery key.
+/// Settings › Account: sign in to sync, or the signed-in member and workspace, its devices
+/// and recovery key.
 struct AccountSettingsPane: View {
     let account: AccountModel
     @Environment(\.openWindow) private var openWindow
@@ -33,7 +34,6 @@ struct AccountSettingsPane: View {
                 .padding(.vertical, 4)
                 if account.isConfigured {
                     Button("Sign in to sync\u{2026}") {
-                        account.screen.authMode = .signIn
                         Task { await account.chooseSignIn() }
                         // The sign-in screen takes over the main window.
                         openWindow(id: "main")
@@ -58,14 +58,19 @@ private struct SignedInAccountForm: View {
     let account: AccountModel
     @State private var revoking: APIDevice?
     @State private var confirmsRotation = false
+    @State private var confirmsSwitch = false
+    @Environment(\.openWindow) private var openWindow
 
     var body: some View {
         Form {
             Section("Account") {
                 LabeledContent("Name", value: account.user?.name ?? "\u{2014}")
                 LabeledContent("E-mail", value: account.user?.email ?? "\u{2014}")
+                LabeledContent("Workspace", value: account.user?.workspaceName ?? "\u{2014}")
                 HStack {
                     Spacer()
+                    Button("Switch Workspace\u{2026}") { confirmsSwitch = true }
+                        .disabled(account.busy)
                     Button("Sign Out") { Task { await account.signOut() } }
                         .disabled(account.busy)
                 }
@@ -86,6 +91,18 @@ private struct SignedInAccountForm: View {
             Button("Cancel", role: .cancel) {}
         } message: { _ in
             Text("This device can no longer sign in. If it may have been compromised, treat anything it could read as exposed.")
+        }
+        .alert("Switch workspace?", isPresented: $confirmsSwitch) {
+            Button("Sign Out and Switch") {
+                // The sign-in screen takes over the main window.
+                openWindow(id: "main")
+                Task { await account.signOut(thenSignIn: true) }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("You will be signed out of \(account.user?.workspaceName ?? "this workspace") on this Mac, then asked to "
+                + "sign in again in your browser, where you choose the workspace. Coming back later needs this Mac "
+                + "to be approved again or your recovery key.")
         }
         .alert("Create a new recovery key?", isPresented: $confirmsRotation) {
             Button("Create New Key") { Task { await account.rotateRecoveryKey() } }

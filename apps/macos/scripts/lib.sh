@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # shellcheck disable=SC2034 # variables are used by the scripts that source this file
 # Shared helpers for scripts/release.sh, publish.sh and sparkle-key.sh. Source it after
-# `cd apps/macos`. Sets: ROOT, APP_NAME, BUNDLE_ID, GH_REPO, SLUG, SPARKLE_ACCOUNT, DRY.
+# `cd apps/macos`. Sets: ROOT, APP_NAME, ASSET_NAME, BUNDLE_ID, GH_REPO, SLUG, SPARKLE_ACCOUNT,
+# DRY. APP_NAME may contain spaces ("Copera SSH"): always quote it.
 #
 # Never prints the team id, certificate names or keys: everything that could carry them
 # goes through `mask`.
@@ -21,6 +22,9 @@ BUNDLE_ID="$(brand bundleId)"
 GH_REPO="${GH_REPO:-$(brand repo)}"
 SLUG="$(brand slug)"
 [[ -n "$APP_NAME" && -n "$BUNDLE_ID" && -n "$GH_REPO" && -n "$SLUG" ]] || die "brand.json needs name, bundleId, repo and slug"
+# Release asset base name: the display name with spaces as dashes ("Copera-SSH"). GitHub rewrites
+# spaces in asset names, which would break the appcast enclosure URL and the asset checks.
+ASSET_NAME="${APP_NAME// /-}"
 
 # Sparkle key account in the login keychain. Protocol constant: it never changes after the
 # first release, whatever the display name becomes (installed copies trust this key).
@@ -28,14 +32,14 @@ SPARKLE_ACCOUNT="termio"
 FEED_URL="https://github.com/$GH_REPO/releases/latest/download/appcast.xml"
 
 # Notarytool keychain profile name (not a secret): $NOTARY_PROFILE, else the gitignored
-# .notary-profile file, else apple-notary (the personal-apps profile on the owner's Mac).
+# .notary-profile file, else copera-notary (the Copera team profile on the owner's Mac).
 notary_profile() {
   if [[ -n "${NOTARY_PROFILE:-}" ]]; then
     echo "$NOTARY_PROFILE"
   elif [[ -s "$ROOT/.notary-profile" ]]; then
     tr -d '[:space:]' <"$ROOT/.notary-profile"
   else
-    echo "apple-notary"
+    echo "copera-notary"
   fi
 }
 

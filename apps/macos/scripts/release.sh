@@ -6,7 +6,7 @@
 #        (or: make release VERSION=x.y.z [BUILD=N] [DRY_RUN=1])
 #
 # Env:   TEAM_ID         Apple team; else the gitignored .team-id. Never printed.
-#        NOTARY_PROFILE  notarytool keychain profile name; else .notary-profile; else apple-notary
+#        NOTARY_PROFILE  notarytool keychain profile name; else .notary-profile; else copera-notary
 #        RELEASE_NOTES   Markdown notes file; else the CHANGELOG.md "## <version>" section
 #        DRY_RUN=1       run the local steps (preflight, appcast self-check, xcodegen) and stop
 #                        before the first network call, printing the rest of the plan
@@ -56,7 +56,7 @@ source scripts/dmg.sh
 [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "version must be x.y.z (got \"$VERSION\")"
 
 NOTARY="$(notary_profile)"
-FILE_BASE="$APP_NAME-$VERSION"
+FILE_BASE="$ASSET_NAME-$VERSION"
 BRANDING="$ROOT/Branding"
 OUT="$ROOT/build/release"
 ARCHIVE="$OUT/$APP_NAME.xcarchive"

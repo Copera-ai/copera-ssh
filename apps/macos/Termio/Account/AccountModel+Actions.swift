@@ -1,6 +1,8 @@
 import APIKit
+import AppKit
 import Foundation
 import Observation
+import OSLog
 import SyncKit
 import TermioCore
 
@@ -13,7 +15,7 @@ extension AccountModel {
         error = nil
     }
 
-    /// Welcome → sign in, or Local only → "Sign in to sync" (local items move into the account).
+    /// "Sign in to sync" (Local only, Settings, menus): shows the sign-in screen.
     func chooseSignIn() async {
         if mode == .localOnly {
             migrateLocalOnReady = await LocalVaultMigration.hasContent(local)
@@ -22,30 +24,53 @@ extension AccountModel {
             mode = .account
         }
         error = nil
-        if registrationOpen == nil { await refreshHealth() }
+    }
+
+    /// Welcome or the sign-in screen → "Sign in with Copera": opens the browser and waits for it.
+    /// From Local only, the items on this Mac move into the personal vault once signed in.
+    func signInWithCopera() async {
+        guard let session, signInTask == nil else { return }
+        if !showsSignIn, mode != .account { await chooseSignIn() }
+        error = nil
+        waitingForBrowser = true
+        let task = Task { @MainActor [weak self] in
+            do {
+                try await session.signIn { url in await MainActor.run { NSWorkspace.shared.open(url) } }
+            } catch is CancellationError {
+                // "Cancel": back to the sign-in screen, no error.
+            } catch {
+                Logger(subsystem: Bundle.main.bundleIdentifier ?? "app", category: "account")
+                    .error("sign-in failed: \(String(describing: error), privacy: .public)")
+                self?.error = AccountCopy.describe(error)
+            }
+        }
+        signInTask = task
+        await task.value
+        signInTask = nil
+        waitingForBrowser = false
+    }
+
+    /// "Cancel" while waiting for the browser.
+    func cancelBrowserSignIn() {
+        signInTask?.cancel()
     }
 
     /// Back from the sign-in screen to where the user came from.
     func cancelSignIn() {
+        cancelBrowserSignIn()
         if showsSignIn { showsSignIn = false } else { mode = .undecided }
         migrateLocalOnReady = false
         error = nil
     }
 
-    func signIn(email: String, password: String) async {
+    #if DEBUG
+    /// `acct token <access> <refresh>`: sign in with tokens minted elsewhere (local Copera).
+    func signIn(accessToken: String, refreshToken: String) async {
         guard let session else { return }
-        await perform { try await session.signIn(email: email.trimmingCharacters(in: .whitespaces), password: password) }
+        mode = .account
+        await perform { try await session.signIn(accessToken: accessToken, refreshToken: refreshToken) }
     }
-
-    func register(email: String, password: String, name: String) async {
-        guard let session else { return }
-        await perform {
-            try await session.register(
-                email: email.trimmingCharacters(in: .whitespaces), password: password,
-                name: name.trimmingCharacters(in: .whitespaces)
-            )
-        }
-    }
+    #endif
 
     /// First device: generates the recovery key to show.
     func beginKeySetup() async {
@@ -66,19 +91,30 @@ extension AccountModel {
     }
 
     /// Sign out; with unsynced changes the first call only asks (`unsyncedOnSignOut`).
-    func signOut(force: Bool = false) async {
+    /// `thenSignIn` ("Switch workspace"): sign in again right after, choosing another workspace
+    /// on Copera's consent page.
+    func signOut(force: Bool = false, thenSignIn: Bool = false) async {
         guard let session else { return }
         busy = true
-        defer { busy = false }
         do {
             try await session.signOut(force: force)
+            busy = false
             unsyncedOnSignOut = nil
-            mode = .undecided
+            switchesWorkspace = false
             user = nil
             devices = []
+            if thenSignIn {
+                mode = .account
+                await signInWithCopera()
+            } else {
+                mode = .undecided
+            }
         } catch SyncError.unsyncedChanges(let count) {
+            busy = false
             unsyncedOnSignOut = count
+            switchesWorkspace = thenSignIn
         } catch {
+            busy = false
             self.error = AccountCopy.describe(error)
         }
     }

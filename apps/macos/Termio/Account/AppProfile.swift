@@ -67,9 +67,9 @@ struct AppProfile: Sendable {
         (Bundle.main.bundleIdentifier ?? "app") + ".debug" + (name.map { ".\($0)" } ?? "")
     }
 
-    /// Device name sent at sign-in (a second profile on the same Mac gets its own name).
+    /// Device name sent to `POST /devices` (a second profile on the same Mac gets its own name).
     var deviceName: String {
-        let base = APILoginRequest.defaultDeviceName()
+        let base = APIBindDeviceRequest.defaultDeviceName()
         return name.map { "\(base) (\($0))" } ?? base
     }
 }

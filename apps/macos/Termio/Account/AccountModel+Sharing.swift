@@ -3,20 +3,36 @@ import Foundation
 import SyncKit
 import TermioCore
 
-// MARK: Vault status, notifications
+// MARK: Vault status, roles, notifications
 
 extension AccountModel {
     func status(of vault: VaultID) -> VaultSyncStatus? { statuses[vault] }
 
-    /// The owner must rotate the key (a member left, or a removal's rotation did not land).
-    func needsRotation(_ vault: VaultID) -> Bool {
+    /// My effective role in a vault (from the cached vault record).
+    func role(in vault: VaultID) -> APIRole? { vaultInfo[vault]?.me.role }
+
+    func isOwner(of vault: VaultID) -> Bool { role(in: vault) == .owner }
+
+    /// Owner or active manager: may change access, rename and rotate.
+    func canManage(_ vault: VaultID) -> Bool {
         guard let info = vaultInfo[vault] else { return false }
-        return info.rotationPending && info.me.role == .owner
+        return info.me.role.isManagerOrAbove && info.me.state == .active
     }
 
-    func isOwner(of vault: VaultID) -> Bool {
+    /// The key must be rotated (someone lost access, or a removal's rotation did not land).
+    func needsRotation(_ vault: VaultID) -> Bool {
         guard let info = vaultInfo[vault] else { return false }
-        return info.me.role == .owner
+        return info.rotationPending && canManage(vault)
+    }
+
+    /// The vault's display name (store first, then the server record).
+    func vaultName(_ vault: VaultID) -> String {
+        store?.vaults.first { $0.id == vault }?.name ?? vaultInfo[vault]?.name ?? "this vault"
+    }
+
+    /// A member's name from the loaded member list (nil when not loaded).
+    func memberName(_ userId: String, in vault: VaultID) -> String? {
+        members[vault]?.first { $0.userId == userId }?.displayName
     }
 
     func refreshVaults() async {
@@ -28,7 +44,7 @@ extension AccountModel {
         }
         vaultInfo = infos
         orphaned = await repository.orphanedChanges()
-        if let invites = try? await repository.invitations() { self.invites = invites }
+        await refreshVerifications()
         await leaveVanishedVault()
     }
 
@@ -66,9 +82,19 @@ extension AccountModel {
         switch event {
         case let .pairing(request):
             if request.status == .pending { beginApproval(request) }
-        case .invitation, .membership:
+        case let .verification(_, vaultId, status, _):
+            await refreshVerifications()
+            // A completed check turns pins `verified`: refresh the badges on screen.
+            if status == .completed, let vault = VaultID(vaultId), members[vault] != nil { await reloadSharing(of: vault) }
+        case let .membership(vaultId):
             await store?.reload()
             await refreshVaults()
+            if let vault = VaultID(vaultId), members[vault] != nil { await reloadSharing(of: vault) }
+        case let .ownerChanged(vaultId, ownerId):
+            if let vault = VaultID(vaultId) { announceOwnerChange(of: vault, to: ownerId) }
+            await store?.reload()
+            await refreshVaults()
+            if let vault = VaultID(vaultId), members[vault] != nil { await reloadSharing(of: vault) }
         case .statusChanged:
             guard let repository else { return }
             statuses = await repository.statuses()
@@ -80,6 +106,18 @@ extension AccountModel {
             // the keys so signing in again on this Mac needs no new approval.
             try? await session?.restore()
             notice = "You were signed out. Sign in again to keep syncing."
+        }
+    }
+
+    /// "<name> is now the owner of <vault>" (name from the loaded members, else generic).
+    func announceOwnerChange(of vault: VaultID, to ownerId: String) {
+        let name = vaultName(vault)
+        if ownerId == user?.userId {
+            notice = "You are now the owner of \(name)."
+        } else if let owner = memberName(ownerId, in: vault) {
+            notice = "\(owner) is now the owner of \(name)."
+        } else {
+            notice = "\(name) has a new owner."
         }
     }
 
@@ -102,100 +140,106 @@ extension AccountModel {
         await store?.reload()
     }
 
-    func loadMembers(of vault: VaultID) async {
-        guard let repository else { return }
-        await perform { members[vault] = try await repository.members(of: vault) }
-    }
-
-    func setRole(_ role: APIRole, for member: VaultMemberInfo, in vault: VaultID) async {
-        guard let repository else { return }
-        await perform { try await repository.setRole(role, for: member.userId, in: vault) }
-        await loadMembers(of: vault)
-    }
-
-    /// Removes the member, then rotates the vault key (SyncKit retries on conflicts).
-    func removeMember(_ member: VaultMemberInfo, from vault: VaultID) async {
-        guard let repository else { return }
-        await perform { try await repository.removeMember(member.userId, from: vault) }
-        await loadMembers(of: vault)
-        await refreshVaults()
-    }
-
-    func leave(_ vault: VaultID) async {
-        guard let repository else { return }
-        await perform { try await repository.leave(vault) }
-        await refreshVaults()
-        await store?.start()
-    }
-
     func rotateNow(_ vault: VaultID) async {
         guard let repository else { return }
         await perform { try await repository.rotateKeys(of: vault) }
         await refreshVaults()
     }
 
-    // MARK: Invitations
+    // MARK: Members and access
 
-    /// Owner: sends the invitation and opens the code-comparison flow.
-    func invite(email: String, role: APIRole, to vault: VaultID) async {
+    /// Loads the members and, for active members, the access entries (Members sheet).
+    func loadMembers(of vault: VaultID) async {
         guard let repository else { return }
         await perform {
-            let invitation = try await repository.invite(email: email.trimmingCharacters(in: .whitespaces), role: role, to: vault)
-            startOwnerFlow(invitation)
-        }
-        await refreshVaults()
-    }
-
-    /// Owner: resumes an outgoing invitation (from the members list).
-    func startOwnerFlow(_ invitation: APIInvitation) {
-        guard let repository else { return }
-        let flow = repository.ownerInvitationFlow(for: invitation)
-        ownerFlow = flow
-        ownerInvite = (invitation, flow.state)
-        mirror(flow) { [weak self] flow in
-            guard let self, ownerFlow === flow else { return }
-            ownerInvite = (flow.invitation, flow.state)
-        }
-        flow.start()
-    }
-
-    func ownerCodesMatch() async { await ownerFlow?.confirmCodesMatch() }
-    func ownerCodesDontMatch() async { await ownerFlow?.codesDontMatch() }
-    func cancelInvitation() async { await ownerFlow?.cancelInvitation() }
-
-    /// Owner: cancels a pending invitation from the members list (no code round needed).
-    func cancelInvitation(_ invitation: APIInvitation) async {
-        guard let repository else { return }
-        await perform { _ = try await repository.cancelInvitation(invitation) }
-        await refreshVaults()
-    }
-
-    /// Invitee: opens an incoming invitation.
-    func openInvitation(_ invitation: APIInvitation) {
-        guard let repository else { return }
-        let flow = repository.inviteeInvitationFlow(for: invitation)
-        inviteeFlow = flow
-        inviteeInvite = (invitation, flow.state)
-        mirror(flow) { [weak self] flow in
-            guard let self, inviteeFlow === flow else { return }
-            inviteeInvite = (flow.invitation, flow.state)
+            members[vault] = try await repository.members(of: vault)
+            // A pending member sees only its own record; the access list needs an active member.
+            if vaultInfo[vault]?.me.state != .pending {
+                access[vault] = try await repository.access(of: vault)
+            }
         }
     }
 
-    func acceptInvitation() async { await inviteeFlow?.accept() }
-    func inviteeCodesMatch() async { await inviteeFlow?.confirmCodesMatch() }
-    func inviteeCodesDontMatch() async { await inviteeFlow?.codesDontMatch() }
-    func declineInvitation() async { await inviteeFlow?.decline() }
+    /// Quiet reload after an event (no spinner, errors ignored).
+    func reloadSharing(of vault: VaultID) async {
+        guard let repository else { return }
+        if let list = try? await repository.members(of: vault) { members[vault] = list }
+        if vaultInfo[vault]?.me.state != .pending, let list = try? await repository.access(of: vault) { access[vault] = list }
+    }
 
-    /// Closes the invitation screen (the flow stops; a completed vault is already in the list).
-    func closeInvitation() async {
-        ownerFlow?.stop()
-        ownerFlow = nil
-        ownerInvite = nil
-        inviteeFlow = nil
-        inviteeInvite = nil
+    /// Adds a person or team (✱); the server computes the new members, granted by SyncKit.
+    @discardableResult
+    func addAccess(_ type: APIPrincipalType, id: String, role: APIRole, to vault: VaultID) async -> Bool {
+        guard let repository else { return false }
+        await perform { try await repository.addAccess(type, id: id, role: role, to: vault) }
+        let added = error == nil
+        await reloadSharing(of: vault)
         await refreshVaults()
-        await store?.reload()
+        return added
+    }
+
+    func changeAccess(_ entry: APIAccessEntry, to role: APIRole, in vault: VaultID) async {
+        guard let repository, role != entry.role else { return }
+        await perform { try await repository.changeAccess(entry.principalType, id: entry.principalId, role: role, in: vault) }
+        await reloadSharing(of: vault)
+    }
+
+    /// Removes a person or team; members who lose every source are removed and the key rotates.
+    func removeAccess(_ entry: APIAccessEntry, from vault: VaultID) async {
+        guard let repository else { return }
+        await perform { try await repository.removeAccess(entry.principalType, id: entry.principalId, from: vault) }
+        await reloadSharing(of: vault)
+        await refreshVaults()
+    }
+
+    /// Owner only (✱): the member becomes the owner, I stay a manager.
+    func transferOwnership(of vault: VaultID, to member: VaultMemberInfo) async {
+        guard let repository else { return }
+        await perform { try await repository.transferOwnership(of: vault, to: member.userId) }
+        await refreshVaults()
+        await reloadSharing(of: vault)
+    }
+
+    /// Leaves the vault. Returns false with `error` set when the server refuses (team member,
+    /// owner).
+    @discardableResult
+    func leave(_ vault: VaultID) async -> Bool {
+        guard let repository else { return false }
+        busy = true
+        error = nil
+        defer { busy = false }
+        do {
+            try await repository.leave(vault)
+        } catch let refused as APIError where refused.code == .teamMember {
+            error = teamMemberMessage(refused.teamIds ?? [], in: vault)
+            return false
+        } catch let refused as APIError where refused.code == .ownerCannotLeave {
+            error = "You own \(vaultName(vault)). Make someone else the owner before you leave."
+            return false
+        } catch {
+            self.error = AccountCopy.describe(error)
+            return false
+        }
+        members[vault] = nil
+        access[vault] = nil
+        await refreshVaults()
+        await store?.start()
+        return true
+    }
+
+    /// TEAM_MEMBER: name the teams that keep me in the vault when they are known.
+    private func teamMemberMessage(_ teamIds: [String], in vault: VaultID) -> String {
+        let sources = members[vault]?.first { $0.keyStatus == .me }?.sources ?? []
+        var names = sources.filter { $0.principalType == .team && teamIds.contains($0.principalId) }.map(\.name)
+        if names.isEmpty {
+            names = (access[vault] ?? []).filter { $0.principalType == .team && teamIds.contains($0.principalId) }.map(\.name)
+        }
+        guard !names.isEmpty else {
+            return "You have access through a team. Leave the team in Copera, or ask an owner or manager to remove it."
+        }
+        let list = names.formatted(.list(type: .and))
+        return "You have access through \(list). Leave \(names.count == 1 ? "that team" : "those teams") in Copera, "
+            + "or ask an owner or manager to remove \(names.count == 1 ? "it" : "them") from this vault."
     }
 
     // MARK: Refused changes

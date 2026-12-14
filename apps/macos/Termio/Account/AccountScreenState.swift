@@ -6,11 +6,6 @@ import Observation
 @MainActor
 @Observable
 final class AccountScreenState {
-    enum AuthMode: Equatable {
-        case signIn
-        case register
-    }
-
     enum RecoveryStep: Equatable {
         /// Show the key, Copy / Save, "I saved it".
         case show
@@ -18,7 +13,6 @@ final class AccountScreenState {
         case confirm
     }
 
-    var authMode: AuthMode = .signIn
     var recoveryStep: RecoveryStep = .show
     /// "I saved it somewhere safe" is checked.
     var savedRecoveryKey = false
@@ -29,7 +23,6 @@ final class AccountScreenState {
 
     /// Back to the first step of every screen.
     func reset() {
-        authMode = .signIn
         recoveryStep = .show
         savedRecoveryKey = false
         usesRecoveryKey = false

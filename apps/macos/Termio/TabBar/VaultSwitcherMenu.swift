@@ -3,7 +3,7 @@ import SwiftUI
 import TermioCore
 
 /// Vault switcher: each vault with a check on the current one, `New shared vault…`, and the
-/// incoming invitations. Signed out: `New vault…`, rename/delete of the vaults on this Mac
+/// incoming security-code verification requests. Signed out: `New vault…`, rename/delete of the vaults on this Mac
 /// (context menu, not the personal vault) and `Sign in to sync…`.
 struct VaultSwitcherMenu: View {
     @Environment(AppModel.self) private var model
@@ -38,19 +38,19 @@ struct VaultSwitcherMenu: View {
                 model.overlay = nil
                 model.sharing.open(.newVault, account: account)
             }
-            let incoming = openInvitations(account)
+            let incoming = account.openIncomingVerifications
             if !incoming.isEmpty {
                 divider
-                Text("Invitations")
+                Text("Verification requests")
                     .font(Typo.caption.weight(.semibold))
                     .foregroundStyle(Palette.textSecondary)
                     .padding(.horizontal, 12)
                     .padding(.vertical, 6)
-                ForEach(incoming, id: \.id) { invitation in
-                    MenuRow(symbol: "envelope.fill", title: invitation.vaultName, subtitle: "From \(invitation.inviterEmail)") {
+                ForEach(incoming, id: \.id) { request in
+                    MenuRow(symbol: "checkmark.shield", title: "Verify \(request.initiatorName)", subtitle: "In \(request.vaultName)") {
                         model.overlay = nil
                         account.error = nil
-                        account.openInvitation(invitation)
+                        account.openVerification(request)
                     } trailing: {
                         Circle().fill(Palette.accent).frame(width: 8, height: 8)
                     }
@@ -84,11 +84,6 @@ struct VaultSwitcherMenu: View {
             return count == 1 ? "Shared \u{00B7} only you so far" : "Shared \u{00B7} \(count) members"
         }
         return "Shared vault"
-    }
-
-    private func openInvitations(_ account: AccountModel) -> [APIInvitation] {
-        let open: Set<APIInvitationStatus> = [.pending, .accepted, .responded, .revealed]
-        return account.invites.incoming.filter { open.contains($0.status) }
     }
 
     private func openMembers(_ vault: VaultID, _ account: AccountModel) {

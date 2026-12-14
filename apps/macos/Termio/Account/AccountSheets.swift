@@ -40,8 +40,11 @@ struct AccountSignOutGuard: ViewModifier {
 
     func body(content: Content) -> some View {
         content.alert(title, isPresented: shown) {
-            Button("Sign Out Anyway", role: .destructive) { Task { await account.signOut(force: true) } }
-            Button("Cancel", role: .cancel) { account.unsyncedOnSignOut = nil }
+            Button("Sign Out Anyway", role: .destructive) {
+                let thenSignIn = account.switchesWorkspace
+                Task { await account.signOut(force: true, thenSignIn: thenSignIn) }
+            }
+            Button("Cancel", role: .cancel) { account.unsyncedOnSignOut = nil; account.switchesWorkspace = false }
         } message: {
             Text("Signing out removes the local copy from this Mac, so these changes will be lost.")
         }

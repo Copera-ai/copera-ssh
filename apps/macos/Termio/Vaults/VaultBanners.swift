@@ -2,7 +2,7 @@ import SwiftUI
 import SyncKit
 import TermioCore
 
-/// Banners above the vault content: key rotation due (owner), key / role states of the current
+/// Banners above the vault content: key rotation due (owner, manager), key / role states of the current
 /// vault, refused changes for any vault, and the last failed save (dismissible).
 struct VaultBanners: View {
     @Environment(AppModel.self) private var model
@@ -30,7 +30,7 @@ struct VaultBanners: View {
         if account.needsRotation(vault), account.status(of: vault)?.phase != .rotating {
             SharingBanner(
                 symbol: "key.horizontal.fill", tone: .warning, title: "Members changed",
-                message: "Rotate the vault key so removed people can't read new changes."
+                message: "Rotate the vault key so people who lost access can't read new changes."
             ) {
                 Button("Rotate now") { Task { await account.rotateNow(vault) } }
                     .buttonStyle(AppButtonStyle(kind: .primary, height: Metrics.smallButtonHeight))
@@ -38,7 +38,14 @@ struct VaultBanners: View {
             }
         }
         if let banner = statusBanner(account) {
-            SharingBanner(symbol: banner.symbol, tone: banner.tone, title: banner.title, message: banner.message)
+            SharingBanner(symbol: banner.symbol, tone: banner.tone, title: banner.title, message: banner.message) {
+                if banner.spinner { ProgressView().controlSize(.small) }
+                if let userId = banner.verifyUserId {
+                    Button("Verify\u{2026}") { Task { await account.startVerification(with: userId, in: vault) } }
+                        .buttonStyle(AppButtonStyle(kind: .secondary, height: Metrics.smallButtonHeight))
+                        .disabled(account.busy)
+                }
+            }
         }
         ForEach(account.orphaned) { orphan in
             SharingBanner(
@@ -57,6 +64,9 @@ struct VaultBanners: View {
         var tone: BannerTone
         var title: String
         var message: String?
+        /// "Verify…" with this member (the granter whose key changed).
+        var verifyUserId: String?
+        var spinner = false
     }
 
     private func statusBanner(_ account: AccountModel) -> StatusBanner? {
@@ -67,15 +77,30 @@ struct VaultBanners: View {
                 symbol: "key.slash", tone: .info, title: "Waiting for new key",
                 message: "This vault was re-keyed. You see the last synced items; changes are paused until this Mac receives the new key."
             )
-        case .waitingForVerification:
+        case .waitingForAccess:
             return StatusBanner(
-                symbol: "person.badge.shield.checkmark", tone: .warning, title: "Waiting for verification",
-                message: "The owner's key could not be verified on this account. Ask the owner to remove you and invite you again."
+                symbol: "hourglass", tone: .info, title: "Waiting for access",
+                message: "An owner or manager of \(account.vaultName(vault)) needs to open \(AppBrand.displayName()) "
+                    + "to give you access."
+            )
+        case let .granterKeyChanged(userId):
+            let name = account.memberName(userId, in: vault)
+            return StatusBanner(
+                symbol: "exclamationmark.shield.fill", tone: .danger,
+                title: "\(name ?? "The person who gave you access")'s security key changed",
+                message: "This vault stays closed on this Mac. Compare security codes with \(name ?? "them") to trust "
+                    + "the new key, or ask another owner or manager.",
+                verifyUserId: userId
+            )
+        case .rotating:
+            return StatusBanner(
+                symbol: "arrow.triangle.2.circlepath", tone: .info, title: "Rotating keys\u{2026}",
+                message: "Re-encrypting this vault for its current members.", spinner: true
             )
         case .keyRolledBack:
             return StatusBanner(
                 symbol: "exclamationmark.shield.fill", tone: .danger, title: "This vault's key was rolled back by the server",
-                message: "The vault is read-only to protect it. Tell the vault owner."
+                message: "The vault is read-only to protect it. Tell the vault owner or a manager."
             )
         case let .error(message):
             return StatusBanner(symbol: "exclamationmark.triangle.fill", tone: .warning, title: "This vault could not sync", message: message)
@@ -86,7 +111,7 @@ struct VaultBanners: View {
         if viewer || status?.readOnly == true {
             return StatusBanner(
                 symbol: "eye.fill", tone: .info, title: "You can only view this vault",
-                message: "You can connect to its hosts. Ask the owner if you need to change something."
+                message: "You can connect to its hosts. Ask an owner or manager if you need to change something."
             )
         }
         return nil

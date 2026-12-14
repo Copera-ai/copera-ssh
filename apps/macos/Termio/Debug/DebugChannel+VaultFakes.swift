@@ -7,12 +7,15 @@ import TermioCore
 /// `vfake …` sharing states for screenshots. No network: they set `AccountModel` directly, mark the account ready and open the matching screen.
 /// They act on the current vault, switching to the first shared vault when it is personal.
 ///
-///     vfake members                      owner view: 4 members (all key states) + 1 pending invite
-///     vfake ownerWaiting | ownerCode 123456
-///     vfake inviteeInvited | inviteeCode 123456
-///     vfake completed [invitee] | failed [invitee] | closed [invitee]
-///     vfake rotation | waitingKey | readonly | orphaned | orphanedSheet | newVault | incoming
-///     vfake status synced|syncing|offline|waitingKey|verification|rolledBack|rotating|error [pending]
+///     vfake members [owner|manager|viewer] [short]   Members: access (people + teams) and members in every state;
+///                                        my role; `short` keeps only the team entry (members list in view)
+///     vfake picker                       "Add people or teams…" with directory results (people + teams, Load more)
+///     vfake verify incoming|waiting|waitingOther|code [123456]|confirm|completed|failed|ended [declined|cancelled|expired]
+///     vfake incoming                     vault switcher with an incoming verification request
+///     vfake waitingAccess | keyChanged   banners: pending member / granter's key changed
+///     vfake ownerChanged [unknown]       notice "<name> is now the owner of <vault>"
+///     vfake rotation | waitingKey | readonly | orphaned | orphanedSheet | newVault
+///     vfake status synced|syncing|offline|waitingKey|access|keyChanged|rolledBack|rotating|error [pending]
 ///     vfake reset                        clears everything and restores the account state
 ///
 /// Invented data only (`example.test`). Run `vfake reset` before quitting: marking the account
@@ -38,50 +41,49 @@ extension DebugChannelNSView {
 
     // A flat command table reads best as one switch; DEBUG-only plumbing.
     @MainActor
-    // swiftlint:disable:next cyclomatic_complexity
     private static func applyFake(_ command: String, _ rest: [String], vault: Vault, model: AppModel, account: AccountModel) {
-        let me = fakeMe
-        let invitee = rest.first == "invitee"
+        let data = SharingFakeData.self
+        let me = data.me
         switch command {
-        case "members":
-            account.vaultInfo[vault.id] = fakeVault(vault, owner: me.id, role: .owner, members: 4)
-            account.members[vault.id] = [
-                VaultMemberInfo(userId: me.id, email: me.email, name: me.name, role: .owner, keyStatus: .me),
-                VaultMemberInfo(userId: "u-sam", email: "sam.lee@example.test", name: "Sam Lee", role: .editor, keyStatus: .verified),
-                VaultMemberInfo(userId: "u-jordan", email: "jordan@example.test", name: "Jordan Park", role: .viewer, keyStatus: .keyChanged),
-                VaultMemberInfo(userId: "u-riley", email: "riley@example.test", name: "", role: .editor, keyStatus: .unverified),
-            ]
-            account.invites.outgoing = [fakeInvitation(vault, status: .pending)]
-            model.sharing.open(.members(vault.id), account: account)
-        case "ownerWaiting":
-            account.ownerInvite = (fakeInvitation(vault, status: .pending), .waitingForInvitee)
-        case "ownerCode":
-            account.ownerInvite = (fakeInvitation(vault, status: .revealed), .showCode(rest.first ?? "482913"))
-        case "inviteeInvited":
-            account.inviteeInvite = (fakeIncoming(), .invited)
-        case "inviteeCode":
-            account.inviteeInvite = (fakeIncoming(status: .revealed), .showCode(rest.first ?? "482913"))
-        case "completed":
-            if invitee { account.inviteeInvite = (fakeIncoming(status: .completed), .completed) } else {
-                account.ownerInvite = (fakeInvitation(vault, status: .completed), .completed)
+        case "members", "picker":
+            let role: APIRole = command == "picker" ? .owner : APIRole(rawValue: rest.first ?? "") ?? .owner
+            let ownerIsMe = role == .owner
+            account.vaultInfo[vault.id] = data.vault(vault, owner: ownerIsMe ? me.userId : "u-sam", role: role, members: 7)
+            account.members[vault.id] = data.members(ownerIsMe: ownerIsMe)
+            let entries = data.access(ownerIsMe: ownerIsMe)
+            account.access[vault.id] = rest.contains("short") ? entries.filter { $0.principalType == .team }.prefix(1).map(\.self) : entries
+            if command == "picker" {
+                account.directory = data.directory
+                model.sharing.open(.addAccess(vault.id), account: account)
+            } else {
+                model.sharing.open(.members(vault.id), account: account)
             }
-        case "failed":
-            if invitee { account.inviteeInvite = (fakeIncoming(status: .revealed), .failed(.commitmentMismatch)) } else {
-                account.ownerInvite = (fakeInvitation(vault, status: .revealed), .failed(.invitationRoundChanged))
-            }
-        case "closed":
-            if invitee { account.inviteeInvite = (fakeIncoming(status: .cancelled), .closed(.cancelled)) } else {
-                account.ownerInvite = (fakeInvitation(vault, status: .declined), .closed(.declined))
-            }
+        case "verify":
+            account.verification = fakeVerification(rest, vault: vault)
+        case "incoming":
+            account.verifications = APIVerifications(incoming: [data.incoming], outgoing: [])
+            model.tabs.selection = .vaults
+            model.overlay = .vaultSwitcher
+        case "waitingAccess":
+            account.vaultInfo[vault.id] = data.vault(vault, owner: "u-sam", role: .editor, state: .pending, members: 7)
+            account.statuses[vault.id] = VaultSyncStatus(phase: .waitingForAccess, readOnly: true)
+        case "keyChanged":
+            account.vaultInfo[vault.id] = data.vault(vault, owner: "u-sam", role: .editor, members: 7)
+            account.members[vault.id] = data.members(ownerIsMe: false)
+            account.statuses[vault.id] = VaultSyncStatus(phase: .granterKeyChanged(userId: "u-sam"), readOnly: true, showsStaleItems: true)
+        case "ownerChanged":
+            account.vaultInfo[vault.id] = data.vault(vault, owner: "u-sam", role: .manager, members: 7)
+            account.members[vault.id] = rest.first == "unknown" ? nil : data.members(ownerIsMe: true)
+            account.announceOwnerChange(of: vault.id, to: "u-sam")
         case "rotation":
-            var info = fakeVault(vault, owner: me.id, role: .owner, members: 2)
+            var info = data.vault(vault, owner: me.userId, role: .owner, members: 2)
             info.rotationPending = true
             account.vaultInfo[vault.id] = info
         case "waitingKey":
             account.statuses[vault.id] = VaultSyncStatus(phase: .waitingForKey, readOnly: true, showsStaleItems: true)
             model.store.lastError = AccountCopy.describe(SyncError.waitingForKey(vault.id))
         case "readonly":
-            account.vaultInfo[vault.id] = fakeVault(vault, owner: "u-sam", role: .viewer, members: 3)
+            account.vaultInfo[vault.id] = data.vault(vault, owner: "u-sam", role: .viewer, members: 3)
             account.statuses[vault.id] = VaultSyncStatus(phase: .synced, readOnly: true, lastSyncedAt: Date())
         case "orphaned", "orphanedSheet":
             let gone = Vault(id: VaultID("0000000000000000000000aa") ?? .random(), name: "Old Staging", kind: .shared)
@@ -92,13 +94,33 @@ extension DebugChannelNSView {
             account.statuses[vault.id] = fakeStatus(rest)
         case "newVault":
             model.sharing.open(.newVault, account: account)
-        case "incoming":
-            account.invites.incoming = [fakeIncoming()]
-            model.tabs.selection = .vaults
-            model.overlay = .vaultSwitcher
         default:
             break
         }
+    }
+
+    /// `verify <state> [arg]`: the code sheet in one state (initiator unless the state is the
+    /// responder's).
+    @MainActor
+    private static func fakeVerification(_ words: [String], vault: Vault) -> VerificationScreen {
+        let data = SharingFakeData.self
+        let arg = words.count > 1 ? words[1] : nil
+        let (state, status, role): (VerificationFlow.State, APIVerificationStatus, VerificationFlow.Role) =
+            switch words.first ?? "code" {
+            case "incoming": (.incoming, .pending, .responder)
+            case "waiting": (.waitingForOther, .pending, .initiator)
+            case "waitingOther": (.waitingForOther, .accepted, .responder)
+            case "confirm": (.waitingForOtherConfirm, .revealed, .initiator)
+            case "completed": (.completed, .completed, .initiator)
+            case "failed": (.failed(.verificationRoundChanged), .revealed, .initiator)
+            case "ended":
+                (.ended(APIVerificationStatus(rawValue: arg ?? "") ?? .declined), APIVerificationStatus(rawValue: arg ?? "") ?? .declined,
+                 .initiator)
+            default: (.showCode(arg ?? "482913"), .revealed, .initiator)
+            }
+        return VerificationScreen(
+            verification: data.verification(vault, initiator: role == .initiator, status: status), role: role, state: state
+        )
     }
 
     // MARK: Setup and reset
@@ -111,7 +133,7 @@ extension DebugChannelNSView {
         }
         account.mode = .account
         account.state = .ready
-        account.user = fakeMe
+        account.user = SharingFakeData.me
         model.tabs.selection = .vaults
         if let current = model.store.vaults.first(where: { $0.id == model.store.currentVaultID }), current.kind == .shared {
             return current
@@ -132,14 +154,16 @@ extension DebugChannelNSView {
         model.sharing.modal = nil
         model.overlay = nil
         model.store.lastError = nil
-        account.ownerInvite = nil
-        account.inviteeInvite = nil
-        account.invites = APIInvites(incoming: [], outgoing: [])
+        account.verification = nil
+        account.verifications = APIVerifications(incoming: [], outgoing: [])
+        account.directory = DirectoryResults()
         account.statuses = [:]
         account.vaultInfo = [:]
         account.members = [:]
+        account.access = [:]
         account.orphaned = []
         account.error = nil
+        account.notice = nil
         if let restore = model.sharing.fakeRestore {
             account.mode = restore.mode
             account.state = restore.state
@@ -148,48 +172,18 @@ extension DebugChannelNSView {
         }
     }
 
-    // MARK: Invented values
-
-    private static let date = "2026-12-01T10:00:00.000Z"
-
-    private static var fakeMe: APIUser {
-        APIUser(id: "u-alex", email: "alex@example.test", name: "Alex Rivera", hasKeys: true, createdAt: date)
-    }
-
-    private static func fakeVault(_ vault: Vault, owner: String, role: APIRole, members: Int) -> APIVault {
-        let me = fakeMe
-        return APIVault(
-            id: vault.id.rawValue, name: vault.name, kind: .shared, ownerId: owner, keyVersion: 2, changeSeq: 40,
-            rotationPending: false, memberCount: members, createdAt: date, updatedAt: date,
-            me: APIMember(userId: me.id, email: me.email, name: me.name, role: role, joinedAt: date)
-        )
-    }
-
-    private static func fakeInvitation(_ vault: Vault, status: APIInvitationStatus) -> APIInvitation {
-        APIInvitation(
-            id: "inv-out-1", vaultId: vault.id.rawValue, vaultName: vault.name, role: .editor, inviterId: fakeMe.id,
-            inviterEmail: fakeMe.email, inviteeEmail: "casey@example.test", ownerPublicKey: "", status: status,
-            createdAt: date, expiresAt: "2026-12-08T10:00:00.000Z"
-        )
-    }
-
-    private static func fakeIncoming(status: APIInvitationStatus = .pending) -> APIInvitation {
-        APIInvitation(
-            id: "inv-in-1", vaultId: "0000000000000000000000bb", vaultName: "Platform Team", role: .viewer, inviterId: "u-morgan",
-            inviterEmail: "morgan@example.test", inviteeEmail: fakeMe.email, ownerPublicKey: "", status: status,
-            createdAt: date, expiresAt: "2026-12-08T10:00:00.000Z"
-        )
-    }
-
     private static func fakeStatus(_ words: [String]) -> VaultSyncStatus {
         let pending = words.count > 1 ? Int(words[1]) ?? 0 : 0
         let phases: [String: VaultSyncStatus.Phase] = [
             "synced": .synced, "syncing": .syncing, "offline": .offline, "waitingKey": .waitingForKey,
-            "verification": .waitingForVerification, "rolledBack": .keyRolledBack, "rotating": .rotating,
-            "error": .error("The server answered 503."),
+            "access": .waitingForAccess, "keyChanged": .granterKeyChanged(userId: "u-sam"), "rolledBack": .keyRolledBack,
+            "rotating": .rotating, "error": .error("The server answered 503."),
         ]
         let phase = phases[words.first ?? ""] ?? .synced
-        let readOnly = [.waitingForKey, .waitingForVerification, .keyRolledBack].contains(phase)
+        let readOnly: Bool = switch phase {
+        case .waitingForKey, .waitingForAccess, .granterKeyChanged, .keyRolledBack: true
+        default: false
+        }
         return VaultSyncStatus(phase: phase, pendingChanges: pending, readOnly: readOnly, lastSyncedAt: Date())
     }
 }

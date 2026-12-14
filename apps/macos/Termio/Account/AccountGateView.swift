@@ -49,12 +49,7 @@ private struct WelcomeScreen: View {
             title: "Welcome to \(AppBrand.displayName())",
             message: "Sign in to keep your hosts, keys and vaults in sync across your devices, end-to-end encrypted."
         ) {
-            Button("Sign in") { account.screen.authMode = .signIn; Task { await account.chooseSignIn() } }
-                .buttonStyle(AppButtonStyle(kind: .primary, fullWidth: true))
-            if account.registrationOpen == true {
-                Button("Create account") { account.screen.authMode = .register; Task { await account.chooseSignIn() } }
-                    .buttonStyle(AppButtonStyle(kind: .secondary, fullWidth: true))
-            }
+            SignInWithCoperaButton(account: account)
             Divider().overlay(Palette.divider).padding(.vertical, 8)
             Button("Use without an account") { account.chooseLocalOnly() }
                 .buttonStyle(AppButtonStyle(kind: .ghost, fullWidth: true))
@@ -68,23 +63,53 @@ private struct WelcomeScreen: View {
     }
 }
 
-// MARK: Sign in / register
+// MARK: Sign in with Copera
+
+/// Opens Copera in the browser; the workspace is chosen on Copera's consent page.
+private struct SignInWithCoperaButton: View {
+    let account: AccountModel
+
+    var body: some View {
+        Button { Task { await account.signInWithCopera() } } label: {
+            Label("Sign in with Copera", systemImage: "arrow.up.forward.app")
+                .frame(maxWidth: .infinity)
+        }
+        .buttonStyle(AppButtonStyle(kind: .primary, fullWidth: true))
+        .keyboardShortcut(.defaultAction)
+        .disabled(account.waitingForBrowser || account.busy)
+    }
+}
 
 private struct SignInScreen: View {
     let account: AccountModel
-    @State private var email = ""
-    @State private var password = ""
-    @State private var name = ""
-
-    private var registering: Bool { account.screen.authMode == .register && account.registrationOpen == true }
 
     var body: some View {
+        if account.waitingForBrowser {
+            waiting
+        } else {
+            signIn
+        }
+    }
+
+    private var waiting: some View {
         GateCard(
-            symbol: registering ? "person.crop.circle.badge.plus" : "person.crop.circle",
-            title: registering ? "Create your account" : "Sign in",
-            message: registering
-                ? "Your password protects your account. Your vault keys never leave your devices unencrypted."
-                : "Use the e-mail and password of your account."
+            symbol: "globe",
+            title: "Waiting for your browser\u{2026}",
+            message: "Finish signing in to Copera in your browser and choose a workspace. "
+                + "\(AppBrand.displayName()) continues on its own."
+        ) {
+            ProgressView().controlSize(.regular).padding(.vertical, 4)
+            Button("Cancel") { account.cancelBrowserSignIn() }
+                .buttonStyle(AppButtonStyle(kind: .secondary, fullWidth: true))
+                .keyboardShortcut(.cancelAction)
+        }
+    }
+
+    private var signIn: some View {
+        GateCard(
+            symbol: "person.crop.circle",
+            title: account.user == nil ? "Sign in" : "Sign in again",
+            message: message
         ) {
             if account.migrateLocalOnReady {
                 Label("The items on this Mac will move into your personal vault once you are signed in.",
@@ -95,44 +120,20 @@ private struct SignInScreen: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(RoundedRectangle(cornerRadius: Radius.control, style: .continuous).fill(Palette.surface))
             }
-            if registering {
-                InputField(icon: "person", placeholder: "Name", text: $name, autoFocus: true)
-            }
-            InputField(icon: "envelope", placeholder: "E-mail", text: $email, autoFocus: !registering)
-            InputField(icon: "key", placeholder: "Password", text: $password, isSecure: true)
-                .onSubmit(submit)
+            SignInWithCoperaButton(account: account)
             AccountErrorLine(text: account.error)
-            Button(action: submit) { BusyLabel(title: registering ? "Create account" : "Sign in", busy: account.busy) }
-                .buttonStyle(AppButtonStyle(kind: .primary, fullWidth: true))
-                .disabled(!canSubmit)
-                .keyboardShortcut(.defaultAction)
             HStack {
                 LinkButton(title: "Back", tint: Palette.textSecondary) { account.cancelSignIn() }
                 Spacer()
-                if account.registrationOpen == true {
-                    LinkButton(title: registering ? "I already have an account" : "Create an account") {
-                        account.error = nil
-                        account.screen.authMode = registering ? .signIn : .register
-                    }
-                }
             }
             .padding(.top, 4)
         }
     }
 
-    private var canSubmit: Bool {
-        !account.busy && email.contains("@") && !password.isEmpty
-            && (!registering || !name.trimmingCharacters(in: .whitespaces).isEmpty)
-    }
-
-    private func submit() {
-        guard canSubmit else { return }
-        Task {
-            if registering {
-                await account.register(email: email, password: password, name: name)
-            } else {
-                await account.signIn(email: email, password: password)
-            }
+    private var message: String {
+        if let user = account.user {
+            return "Your session in \(user.workspaceName) ended. Sign in as \(user.email) to pick up where you left off."
         }
+        return "Use your Copera account. You choose the workspace in your browser."
     }
 }

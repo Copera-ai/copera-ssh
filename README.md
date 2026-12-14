@@ -1,13 +1,13 @@
 <div align="center">
 
-# Termio
+# Copera SSH (aka Termio)
 
 **An open-source SSH client for macOS with end-to-end encrypted vaults you can self-host.**
 
 [![macOS 26+](https://img.shields.io/badge/macOS-26%2B-1C86F6?logo=apple&logoColor=white)](#requirements)
 [![Apple Silicon](https://img.shields.io/badge/Apple%20Silicon-arm64-1C86F6)](#requirements)
 [![Swift 6](https://img.shields.io/badge/Swift-6-F05138?logo=swift&logoColor=white)](https://www.swift.org)
-[![Latest release](https://img.shields.io/github/v/release/christiancuri/termio?color=1C86F6&label=release)](https://github.com/christiancuri/termio/releases/latest)
+[![Latest release](https://img.shields.io/github/v/release/Copera-ai/termio?color=1C86F6&label=release)](https://github.com/Copera-ai/termio/releases/latest)
 [![License: AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0-lightgrey)](LICENSE)
 
 <img src="docs/images/vaults.png" alt="The vaults window: Hosts, Keychain and Known Hosts in the sidebar, groups Home Lab, Staging and Production, and a grid of hosts such as api-1, db-primary and bastion" width="100%">
@@ -20,12 +20,12 @@ server only ever stores sealed blobs: it never sees a host name, a username, a p
 
 ## Download
 
-**[Download the latest release](https://github.com/christiancuri/termio/releases/latest)**: open
-the `.dmg` and drag Termio to Applications.
+**[Download the latest release](https://github.com/Copera-ai/termio/releases/latest)**: open
+the `.dmg` and drag Copera SSH to Applications.
 
 - Signed with a Developer ID and notarized by Apple, so it opens without Gatekeeper warnings.
 - Updates itself through [Sparkle](https://sparkle-project.org), checking every hour. Turn
-  automatic checks off in Settings › Updates, or use Termio › Check for Updates… at any time.
+  automatic checks off in Settings › Updates, or use Copera SSH › Check for Updates… at any time.
 - Works without an account ("Local only"); sign in when you want sync and sharing.
 
 ### Requirements
@@ -166,14 +166,14 @@ make publish VERSION=0.2.0             # tag, push the tag and create the GitHub
 ```
 
 Every release carries the full Sparkle appcast as an asset, so the app's feed is always
-`https://github.com/christiancuri/termio/releases/latest/download/appcast.xml`. Release notes come
+`https://github.com/Copera-ai/termio/releases/latest/download/appcast.xml`. Release notes come
 from `RELEASE_NOTES` (a Markdown file) or a `## 0.2.0` section in `CHANGELOG.md`.
 
 One-time setup:
 
 - A Developer ID signing identity for your team (Xcode's cloud-managed signing works).
 - A notarytool keychain profile (`xcrun notarytool store-credentials <profile> ...`); the name
-  comes from `NOTARY_PROFILE`, else `apps/macos/.notary-profile`, else `apple-notary`.
+  comes from `NOTARY_PROFILE`, else `apps/macos/.notary-profile`, else `copera-notary`.
 - The Sparkle EdDSA key: `make sparkle-key` creates it in the login keychain, writes the public key
   to `apps/macos/.sparkle-public-key` (gitignored, read by every build) and exports a backup of the
   private key. Without that key, installed copies can never verify a new update.

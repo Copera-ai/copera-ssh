@@ -6,7 +6,7 @@ import SyncKit
 import TermioCore
 import VaultCrypto
 
-/// The account as the UI sees it: which screen to show, the running flows (pairing, invitations)
+/// The account as the UI sees it: which screen to show, the running flows (pairing, verification)
 /// mirrored into plain state, vault sync status and sharing data. Screens read these properties
 /// and call the methods; DEBUG automation sets the same properties to capture every state
 /// without a server.
@@ -37,7 +37,6 @@ final class AccountModel {
     /// nil when the bundle has no API base URL (the account UI says sync is not configured).
     @ObservationIgnored private(set) var session: AccountSession?
     @ObservationIgnored private(set) var repository: SyncedVaultRepository?
-    @ObservationIgnored let baseURL: URL?
 
     // MARK: Account state
 
@@ -47,9 +46,10 @@ final class AccountModel {
 
     /// nil while restoring on launch.
     var state: AccountState?
-    var user: APIUser?
-    /// From `/health`; nil until known (the register link stays hidden).
-    var registrationOpen: Bool?
+    /// The signed-in Copera member and workspace (kept after the grant dies, for "sign in again").
+    var user: APISession?
+    /// "Sign in with Copera" is waiting for the browser (the gate shows "Waiting for your browser").
+    var waitingForBrowser = false
     /// An operation is running (buttons show a spinner, inputs are disabled).
     var busy = false
     /// The last error, worded for the screen that caused it.
@@ -74,29 +74,36 @@ final class AccountModel {
     var devices: [APIDevice] = []
     /// `signOut` refused with N unsynced changes: ask before forcing.
     var unsyncedOnSignOut: Int?
-    /// Sub-steps of the account screens (sign in vs register, recovery confirm step).
+    /// The refused sign-out was "Switch workspace" (sign in again after forcing).
+    var switchesWorkspace = false
+    /// Sub-steps of the account screens (recovery confirm step, recovery-key form).
     @ObservationIgnored let screen = AccountScreenState()
 
     // MARK: Vaults and sharing
 
     var statuses: [VaultID: VaultSyncStatus] = [:]
     var vaultInfo: [VaultID: APIVault] = [:]
+    /// The people computed from the access entries (owner first), per vault, loaded by Members.
     var members: [VaultID: [VaultMemberInfo]] = [:]
-    var invites = APIInvites(incoming: [], outgoing: [])
-    /// The owner's side of the invitation round on screen.
-    var ownerInvite: (invitation: APIInvitation, state: OwnerInvitationFlow.State)?
-    /// The invitee's side of the invitation round on screen.
-    var inviteeInvite: (invitation: APIInvitation, state: InviteeInvitationFlow.State)?
+    /// The access principals (people and teams with a role), per vault, loaded by Members.
+    var access: [VaultID: [APIAccessEntry]] = [:]
+    /// Workspace people and teams for "Add people or teams…".
+    var directory = DirectoryResults()
+    /// Security-code checks with other members (incoming shown in the vault switcher).
+    var verifications = APIVerifications(incoming: [], outgoing: [])
+    /// The verification on screen (mirrors `verificationFlow`).
+    var verification: VerificationScreen?
     var orphaned: [OrphanedChanges] = []
 
     // MARK: Private
 
     @ObservationIgnored var requestFlow: DevicePairingRequestFlow?
     @ObservationIgnored var approvalFlow: DevicePairingApprovalFlow?
-    @ObservationIgnored var ownerFlow: OwnerInvitationFlow?
-    @ObservationIgnored var inviteeFlow: InviteeInvitationFlow?
+    @ObservationIgnored var verificationFlow: VerificationFlow?
     @ObservationIgnored private var stateListener: Task<Void, Never>?
     @ObservationIgnored var notificationListener: Task<Void, Never>?
+    /// The running browser sign-in (cancelled by "Cancel").
+    @ObservationIgnored var signInTask: Task<Void, Never>?
     @ObservationIgnored private var activeRepositoryID: ObjectIdentifier?
 
     private static var modeKey: String { "account.mode" + (AppProfile.current.name.map { ".\($0)" } ?? "") }
@@ -120,14 +127,17 @@ final class AccountModel {
                 .error("local vaults unavailable: \(String(describing: error), privacy: .public)")
         }
         let configuration = APIConfiguration.fromBundle()
-        baseURL = configuration.baseURL
         if configuration.baseURL != nil {
-            let api = APIClient(configuration: configuration, tokenStore: profile.tokenStore)
+            // Copera rejected the refresh token: stop syncing, keep keys and cache (§5.5).
+            let revoked = GrantRevokedRelay()
+            let api = APIClient(configuration: configuration, tokenStore: profile.tokenStore) { revoked.fire() }
             let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
-            session = AccountSession(
+            let session = AccountSession(
                 api: api, keyStore: profile.keyStore,
                 options: .init(cacheDirectory: profile.cacheDirectory, deviceName: profile.deviceName, appVersion: version)
             )
+            revoked.session = session
+            self.session = session
         }
         mode = Mode(rawValue: UserDefaults.standard.string(forKey: Self.modeKey) ?? "") ?? .undecided
     }
@@ -164,7 +174,6 @@ final class AccountModel {
             state = .signedOut
             return
         }
-        Task { await refreshHealth() }
         let updates = await session.updates()
         stateListener = Task { [weak self] in
             for await next in updates { await self?.apply(next) }
@@ -208,19 +217,15 @@ final class AccountModel {
         statuses = [:]
         vaultInfo = [:]
         members = [:]
+        access = [:]
+        directory = DirectoryResults()
+        verifications = APIVerifications(incoming: [], outgoing: [])
+        verificationFlow?.stop()
+        verificationFlow = nil
+        verification = nil
         orphaned = []
         await router.use(local)
         await store?.start()
-    }
-
-    func refreshHealth() async {
-        guard let baseURL else { return }
-        struct Health: Decodable { var registrationOpen: Bool? }
-        let url = baseURL.appending(path: "health")
-        guard let (data, response) = try? await URLSession.shared.data(from: url),
-              (response as? HTTPURLResponse)?.statusCode == 200,
-              let health = try? JSONDecoder().decode(Health.self, from: data) else { return }
-        registrationOpen = health.registrationOpen ?? false
     }
 
     // MARK: Helpers
@@ -242,7 +247,7 @@ final class AccountModel {
 /// Full-window account screens (the app is hidden behind them).
 enum AccountGate: Equatable {
     case loading
-    /// First launch: sign in, create an account or use Local only.
+    /// First launch: sign in with Copera or use Local only.
     case welcome
     case signIn
     /// First device: show and confirm the recovery key.
@@ -251,4 +256,15 @@ enum AccountGate: Equatable {
     case approveDevice
     /// The vaults on this Mac cannot be opened (`localStoreError`): sign in or start over.
     case localStoreUnavailable
+}
+
+/// Forwards the API client's "grant is dead" callback to the session created after it.
+private final class GrantRevokedRelay: @unchecked Sendable {
+    // Written once on the main actor before any request can run, read from any thread after.
+    nonisolated(unsafe) weak var session: AccountSession?
+
+    func fire() {
+        guard let session else { return }
+        Task { await session.grantRevoked() }
+    }
 }

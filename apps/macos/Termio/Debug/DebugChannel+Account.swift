@@ -4,12 +4,13 @@ import Foundation
 import SyncKit
 import TermioCore
 
-/// Live account and sharing commands (real API; local dev server only). They call the same
+/// Live account and sharing commands (real API; local or dev Copera only). They call the same
 /// `AccountModel` methods the screens call:
 ///
 ///     acct local | acct signin | acct cancel        welcome choices / back
-///     acct login <email> <password>                 sign in
-///     acct register <email> <password> <name…>      create an account
+///     acct sso | acct ssoCancel                     "Sign in with Copera" (opens the browser) / Cancel
+///     acct token <access> <refresh>                 sign in with tokens minted for a local Copera
+///     acct switch                                   Settings › "Switch workspace"
 ///     acct setup                                    generate the recovery key (first device)
 ///     acct confirm                                  re-type the asked groups correctly and finish setup
 ///     acct recover <recovery key>                   unlock this Mac with the recovery key
@@ -20,9 +21,13 @@ import TermioCore
 ///     acct signout [force]
 ///     acct startover                                "Start over" on the local-store gate (after its confirm)
 ///     acct dump <path>                              write the visible state (codes included) to a file
-///     share new <name> | vault invite <email> [viewer|editor] | vault accept | vault decline
-///     share match | vault mismatch | vault close    compare codes (owner or invitee side, whichever is open)
-///     share remove <email> | vault leave | vault rotate | vault sync | vault members
+///     share new <name> | share members | share sync | share rotate | share leave
+///     share dir [query]                             search the workspace directory (people and teams)
+///     share add user|team <id> [manager|editor|viewer] | share role user|team <id> <role>
+///     share remove user|team <id>                   access entries of the current vault
+///     share verify <email> | share verify incoming  start a check with a member / open the first incoming one
+///     share accept | share match | share mismatch | share decline | share cancel | share close
+///     share owner <email>                           make a member the owner (owner only)
 ///
 /// The dump contains the recovery key while it is on screen: dev accounts only.
 extension DebugChannelNSView {
@@ -45,9 +50,10 @@ extension DebugChannelNSView {
         case "local": account.chooseLocalOnly()
         case "signin": await account.chooseSignIn()
         case "cancel": account.cancelSignIn()
-        case "login" where rest.count == 2: await account.signIn(email: rest[0], password: rest[1])
-        case "register" where rest.count >= 3:
-            await account.register(email: rest[0], password: rest[1], name: rest.dropFirst(2).joined(separator: " "))
+        case "sso": await account.signInWithCopera()
+        case "ssoCancel": account.cancelBrowserSignIn()
+        case "token" where rest.count == 2: await account.signIn(accessToken: rest[0], refreshToken: rest[1])
+        case "switch": await account.signOut(thenSignIn: true)
         case "setup": await account.beginKeySetup()
         case "confirm":
             guard let recovery = account.recovery else { return }
@@ -75,31 +81,48 @@ extension DebugChannelNSView {
     // swiftlint:disable:next cyclomatic_complexity
     private func vaultCommand(_ command: String, _ rest: [String], _ account: AccountModel, model: AppModel) async {
         let vault = model.store.currentVaultID
+        let principal = rest.first.flatMap(APIPrincipalType.init(rawValue:))
+        func member(_ email: String?) async -> VaultMemberInfo? {
+            await account.loadMembers(of: vault)
+            return account.members[vault]?.first { $0.email == email }
+        }
         switch command {
         case "new":
             if let created = await account.createSharedVault(name: rest.joined(separator: " ")) {
                 await model.switchVault(to: created.id)
             }
-        case "invite" where !rest.isEmpty:
-            let role = rest.count > 1 ? APIRole(rawValue: rest[1]) ?? .editor : .editor
-            await account.invite(email: rest[0], role: role, to: vault)
-        case "accept":
-            if account.inviteeInvite == nil, let first = account.invites.incoming.first { account.openInvitation(first) }
-            await account.acceptInvitation()
-        case "decline": await account.declineInvitation()
-        case "match":
-            if account.ownerInvite != nil { await account.ownerCodesMatch() } else { await account.inviteeCodesMatch() }
-        case "mismatch":
-            if account.ownerInvite != nil { await account.ownerCodesDontMatch() } else { await account.inviteeCodesDontMatch() }
-        case "close": await account.closeInvitation()
         case "members": await account.loadMembers(of: vault)
-        case "remove":
+        case "dir": await account.searchDirectory(rest.joined(separator: " "))
+        case "add" where principal != nil && rest.count > 1:
+            let role = rest.count > 2 ? APIRole(rawValue: rest[2]) ?? .editor : .editor
+            await account.addAccess(principal ?? .user, id: rest[1], role: role, to: vault)
+        case "role" where principal != nil && rest.count > 2:
             await account.loadMembers(of: vault)
-            if let member = account.members[vault]?.first(where: { $0.email == rest.first }) { await account.removeMember(member, from: vault) }
+            if let entry = account.access[vault]?.first(where: { $0.principalType == principal && $0.principalId == rest[1] }) {
+                await account.changeAccess(entry, to: APIRole(rawValue: rest[2]) ?? .editor, in: vault)
+            }
+        case "remove" where principal != nil && rest.count > 1:
+            await account.loadMembers(of: vault)
+            if let entry = account.access[vault]?.first(where: { $0.principalType == principal && $0.principalId == rest[1] }) {
+                await account.removeAccess(entry, from: vault)
+            }
+        case "verify" where rest.first == "incoming":
+            await account.refreshVerifications()
+            if let first = account.openIncomingVerifications.first { account.openVerification(first) }
+        case "verify":
+            if let target = await member(rest.first) { await account.startVerification(with: target.userId, in: vault) }
+        case "accept": await account.acceptVerification()
+        case "match": await account.verificationCodesMatch()
+        case "mismatch": await account.verificationCodesDontMatch()
+        case "decline": await account.declineVerification()
+        case "cancel": await account.cancelVerification()
+        case "close": await account.closeVerification()
+        case "owner":
+            if let target = await member(rest.first) { await account.transferOwnership(of: vault, to: target) }
         case "leave": await account.leave(vault)
         case "rotate": await account.rotateNow(vault)
         case "sync": await account.syncNow()
-        default: log.error("unknown vault command: \(command, privacy: .public)")
+        default: log.error("unknown share command: \(command, privacy: .public)")
         }
     }
 
@@ -110,8 +133,10 @@ extension DebugChannelNSView {
             "recovery=\(account.recovery?.recoveryKey ?? "-") groups=\(account.recovery?.groupsToConfirm ?? [])",
             "rotatedRecovery=\(account.rotatedRecoveryKey ?? "-")",
             "pairingRequest=\(account.pairingRequest.map { "\($0)" } ?? "-") approval=\(account.pairingApproval.map { "\($0)" } ?? "-")",
-            "owner=\(account.ownerInvite.map { "\($0.state)" } ?? "-") invitee=\(account.inviteeInvite.map { "\($0.state)" } ?? "-")",
-            "incoming=\(account.invites.incoming.map(\.vaultName)) outgoing=\(account.invites.outgoing.map(\.inviteeEmail))",
+            "verification=\(account.verification.map { "\($0.role)/\($0.state)/\($0.otherName)" } ?? "-")",
+            "incoming=\(account.verifications.incoming.map { "\($0.initiatorName)@\($0.vaultName):\($0.status.rawValue)" }) "
+                + "outgoing=\(account.verifications.outgoing.map { "\($0.responderName)@\($0.vaultName):\($0.status.rawValue)" })",
+            "directory=\(account.directory.people.map(\.email)) teams=\(account.directory.teams.map(\.name))",
             "devices=\(account.devices.map { "\($0.name)\($0.current ? "*" : "")" })",
             "orphaned=\(account.orphaned.map { "\($0.vault.name):\($0.items.count)" })",
         ]
@@ -122,7 +147,12 @@ extension DebugChannelNSView {
                 let status = account.statuses[vault.id]
                 lines.append("status \(vault.name): \(status.map { "\($0.phase) pending=\($0.pendingChanges) ro=\($0.readOnly)" } ?? "-")")
                 if let members = account.members[vault.id] {
-                    lines.append("members \(vault.name): \(members.map { "\($0.email)/\($0.role.rawValue)/\($0.keyStatus)" })")
+                    let list = members.map { "\($0.email)/\($0.role.rawValue)/\($0.state.rawValue)/\($0.keyStatus)" }
+                    lines.append("members \(vault.name): \(list)")
+                }
+                if let entries = account.access[vault.id] {
+                    let list = entries.map { "\($0.principalType.rawValue):\($0.principalId)/\($0.name)/\($0.role.rawValue)" }
+                    lines.append("access \(vault.name): \(list)")
                 }
             }
         }

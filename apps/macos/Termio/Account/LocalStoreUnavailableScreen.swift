@@ -22,7 +22,6 @@ struct LocalStoreUnavailableScreen: View {
 
     @ViewBuilder private var choices: some View {
         Button("Sign in instead") {
-            account.screen.authMode = .signIn
             Task { await account.chooseSignIn() }
         }
         .buttonStyle(AppButtonStyle(kind: .primary, fullWidth: true))

@@ -6,7 +6,8 @@ import SyncKit
 /// `fake …` account states for screenshots. They set `AccountModel` properties directly
 /// (no network, invented values only):
 ///
-///     fake welcome [open|closed]        fake signin [migrate]      fake register
+///     fake welcome                      fake signin [migrate]      fake waitingBrowser
+///     fake signinAgain
 ///     fake recovery                     fake recoveryConfirm       fake recover
 ///     fake approveWaiting               fake approveCode <6 digits>  fake approveFailed
 ///     fake incoming <device name…>      fake confirm <6 digits> <device name…>   fake approved
@@ -34,6 +35,10 @@ private enum AccountFakes {
     /// Invented, never a real key: 13 groups of 4 Crockford base32 characters.
     static let recoveryKey = "4F7K-M2QD-9XTR-H3BW-6PZN-JC8E-1VGS-YA5Q-KD0M-T7RW-3NHX-B9FE-QPZ2"
     static let rotatedKey = "8RWD-2KQX-T5MB-ZH7C-0NPF-G3YS-VE9J-6AKT-W1QM-RD4H-XB8N-C2ZP-5FTG"
+    static let fakeUser = APISession(
+        userId: "0000000000000000000000a1", workspaceId: "0000000000000000000000b1", workspaceName: "Northwind",
+        name: "Sam Rivera", email: "sam@example.com", hasKeys: true, deviceId: "0000000000000000000000c1"
+    )
 
     // A flat command table reads best as one switch; it is DEBUG-only test plumbing.
     // swiftlint:disable:next cyclomatic_complexity
@@ -42,12 +47,11 @@ private enum AccountFakes {
         switch command {
         case "welcome":
             gate(account, mode: .undecided, state: .signedOut)
-            account.registrationOpen = rest != "closed"
-        case "signin", "register":
+        case "signin", "waitingBrowser", "signinAgain":
             gate(account, mode: .account, state: .signedOut)
-            account.registrationOpen = true
             account.migrateLocalOnReady = rest == "migrate"
-            screen.authMode = command == "register" ? .register : .signIn
+            account.waitingForBrowser = command == "waitingBrowser"
+            account.user = command == "signinAgain" ? fakeUser : nil
         case "recovery", "recoveryConfirm":
             gate(account, mode: .account, state: .needsKeySetup)
             account.recovery = RecoveryKeyConfirmation(recoveryKey: recoveryKey, groupsToConfirm: [2, 7, 11])
@@ -73,8 +77,7 @@ private enum AccountFakes {
         case "devices":
             account.mode = .account
             account.state = .ready
-            account.user = APIUser(id: "fake-user", email: "sam@example.com", name: "Sam Rivera", hasKeys: true,
-                                   createdAt: "2026-01-04T10:00:00.000Z")
+            account.user = fakeUser
             account.devices = devices()
         case "rotated": account.rotatedRecoveryKey = rotatedKey
         case "error": account.error = rest.isEmpty ? "Cannot reach the server. Check your connection." : rest
@@ -110,6 +113,8 @@ private enum AccountFakes {
     }
 
     static func clearTransient(_ account: AccountModel) {
+        // A fake screen replaces the waiting screen: close a pending browser sign-in's listener.
+        account.cancelBrowserSignIn()
         account.error = nil
         account.notice = nil
         account.pairingRequest = nil
@@ -143,9 +148,9 @@ private enum AccountFakeBackup {
     struct Saved {
         var mode: AccountModel.Mode
         var state: AccountState?
-        var user: APIUser?
+        var user: APISession?
         var devices: [APIDevice]
-        var registrationOpen: Bool?
+        var waitingForBrowser: Bool
         var showsSignIn: Bool
         var localStoreError: LocalVaultError?
         var fakesLocalStoreError: Bool
@@ -157,7 +162,7 @@ private enum AccountFakeBackup {
         guard saved == nil else { return }
         saved = Saved(
             mode: account.mode, state: account.state, user: account.user, devices: account.devices,
-            registrationOpen: account.registrationOpen, showsSignIn: account.showsSignIn,
+            waitingForBrowser: account.waitingForBrowser, showsSignIn: account.showsSignIn,
             localStoreError: account.localStoreError, fakesLocalStoreError: account.fakesLocalStoreError
         )
     }
@@ -169,7 +174,7 @@ private enum AccountFakeBackup {
         account.state = saved.state
         account.user = saved.user
         account.devices = saved.devices
-        account.registrationOpen = saved.registrationOpen
+        account.waitingForBrowser = saved.waitingForBrowser
         account.showsSignIn = saved.showsSignIn
         account.localStoreError = saved.localStoreError
         account.fakesLocalStoreError = saved.fakesLocalStoreError

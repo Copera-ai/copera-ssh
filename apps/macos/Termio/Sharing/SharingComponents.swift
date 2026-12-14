@@ -1,6 +1,7 @@
 import APIKit
 import SwiftUI
 import SyncKit
+import TermioCore
 
 /// In-window modal used by the sharing screens (same shape as `ConfirmModal`): dimmed backdrop,
 /// header with title and X, body, footer.
@@ -132,7 +133,8 @@ struct CodeDigits: View {
     }
 }
 
-/// Key status of a member: verified, key changed (warning), unverified, you.
+/// Key status of a member: Verified (codes compared), Unverified (trusted on first use), Key
+/// changed (warning), Not set up yet, You.
 struct KeyStatusBadge: View {
     let status: VaultMemberInfo.KeyStatus
     var name: String
@@ -145,6 +147,7 @@ struct KeyStatusBadge: View {
             .padding(.horizontal, 8)
             .frame(height: 22)
             .background(Capsule().fill(tint.opacity(0.14)))
+            .fixedSize()
             .help(help)
     }
 
@@ -153,15 +156,17 @@ struct KeyStatusBadge: View {
         case .verified: ("checkmark.seal.fill", "Verified", Palette.success)
         case .keyChanged: ("exclamationmark.triangle.fill", "Key changed", Palette.warning)
         case .unverified: ("questionmark.circle", "Unverified", Palette.textSecondary)
+        case .notSetUp: ("hourglass", "Not set up", Palette.textSecondary)
         case .me: ("person.fill", "You", Palette.accentHover)
         }
     }
 
     private var help: String {
         switch status {
-        case .verified: "Codes were compared when \(name) joined."
-        case .keyChanged: "\(name)'s security key changed. Remove and invite them again before sharing more."
-        case .unverified: "No compared code for \(name) on this account yet."
+        case .verified: "You compared security codes with \(name)."
+        case .keyChanged: "\(name)'s security key changed. Nothing new is shared with them until you compare codes again."
+        case .unverified: "\(name)'s key was trusted when first used. Compare security codes to verify it."
+        case .notSetUp: "\(name) has not set up \(AppBrand.displayName()) yet. They get access once they do."
         case .me: "This is you."
         }
     }

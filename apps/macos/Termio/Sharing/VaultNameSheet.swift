@@ -22,7 +22,7 @@ struct VaultNameSheet: View {
         switch purpose {
         case .newShared:
             ("New shared vault",
-             "Hosts, groups and keys in a shared vault are encrypted for each member you invite. You can invite people once it exists.",
+             "Hosts, groups and keys in a shared vault are encrypted for each member. You can add people and teams once it exists.",
              "Create vault")
         case .newLocal:
             ("New vault", "This vault stays on this Mac, encrypted. Sign in to sync it and share it with your team.", "Create vault")

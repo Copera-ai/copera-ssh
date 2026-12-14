@@ -67,8 +67,8 @@ struct SyncStatusFooter: View {
         case .none, .synced: status?.pendingChanges ?? 0 > 0 ? "arrow.up.circle" : "checkmark.icloud"
         case .syncing, .rotating: "arrow.triangle.2.circlepath"
         case .offline: "icloud.slash"
-        case .waitingForKey, .waitingForVerification: "key.slash"
-        case .keyRolledBack, .error: "exclamationmark.triangle.fill"
+        case .waitingForKey, .waitingForAccess: "key.slash"
+        case .keyRolledBack, .granterKeyChanged, .error: "exclamationmark.triangle.fill"
         }
     }
 
@@ -76,8 +76,8 @@ struct SyncStatusFooter: View {
         switch status?.phase {
         case .none, .synced: Palette.success
         case .syncing, .rotating, .offline: Palette.textSecondary
-        case .waitingForKey, .waitingForVerification: Palette.accentHover
-        case .keyRolledBack, .error: Palette.warning
+        case .waitingForKey, .waitingForAccess: Palette.accentHover
+        case .keyRolledBack, .granterKeyChanged, .error: Palette.warning
         }
     }
 

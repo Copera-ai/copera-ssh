@@ -18,6 +18,12 @@ TEAM_ID ?= $(strip $(shell cat .team-id 2>/dev/null))
 # build keeps project.yml's placeholder and the updater stays off.
 SPARKLE_PUBLIC_KEY ?= $(strip $(shell cat .sparkle-public-key 2>/dev/null))
 
+# API origin override for a local API (e.g. TERMIO_API_BASE_URL=http://127.0.0.1:3000), from the
+# environment or the make command line; unset keeps project.yml's per-configuration origin.
+TERMIO_API_BASE_URL ?=
+
+# APP_NAME may contain spaces ("Copera SSH"): always quote it (and APP) in recipes.
+
 .PHONY: gen build run test lint release publish sparkle-key dmg-background clean
 
 gen:
@@ -34,7 +40,8 @@ build: gen
 	@set -o pipefail; xcodebuild -project $(PROJECT) -scheme $(SCHEME) -configuration Debug \
 		-destination 'platform=macOS,arch=arm64' -derivedDataPath $(DERIVED_DATA) -skipPackagePluginValidation \
 		CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY="Apple Development" PROVISIONING_PROFILE_SPECIFIER= \
-		DEVELOPMENT_TEAM="$(TEAM_ID)" $(if $(SPARKLE_PUBLIC_KEY),SPARKLE_PUBLIC_KEY="$(SPARKLE_PUBLIC_KEY)") build 2>&1 | sed -E -e "s/$(TEAM_ID)/<team>/g" -e 's/(Apple Development|Developer ID Application): [^"]*/\1: <identity>/g'
+		DEVELOPMENT_TEAM="$(TEAM_ID)" $(if $(SPARKLE_PUBLIC_KEY),SPARKLE_PUBLIC_KEY="$(SPARKLE_PUBLIC_KEY)") \
+		$(if $(TERMIO_API_BASE_URL),TERMIO_API_BASE_URL="$(TERMIO_API_BASE_URL)") build 2>&1 | sed -E -e "s/$(TEAM_ID)/<team>/g" -e 's/(Apple Development|Developer ID Application): [^"]*/\1: <identity>/g'
 
 run: build
 	-@pkill -x "$(APP_NAME)" 2>/dev/null; true
