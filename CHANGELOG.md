@@ -1,6 +1,7 @@
 # Changelog
 
-What changed for the people who use the app. The release script takes the text of a version from here, so keep each point on one line.
+What changed for the people who use the apps. The Mac and the Windows app have their own version numbers: a section named only
+by a number is a Mac version, and the release script takes its text from here, so keep each point on one line.
 
 ## 0.2.1
 
@@ -50,4 +51,18 @@ This version makes sync and file transfers more reliable and more secure. We rec
 - Stricter handling of account requests, sign-out and switching accounts.
 - Private keys saved with a byte order mark (UTF-8 or UTF-16) can be imported.
 - Key files that would take an extreme amount of work to unlock are refused instead of freezing the app.
+- Devices that run the Windows app appear as Windows in Settings › Account.
 - A port outside 1 to 65535 counts as not set.
+
+## Windows 0.1.0
+
+The first version of Copera SSH for Windows 11.
+
+- Hosts and nested groups with inherited settings, tags and search.
+- Sessions in tabs with a full terminal, the same themes as on the Mac, and reconnect with one key.
+- SSH keys: import, paste or generate Ed25519, ECDSA and RSA keys, with or without a passphrase. PuTTY keys can be imported.
+- SFTP in two panes, between your PC and a server or between two servers, with a transfer queue.
+- Sign in with Copera to sync end-to-end encrypted vaults with your other devices and share them, or work without an account.
+- Installs without administrator rights and updates itself.
+
+Not available yet: jump hosts, port forwarding and the use of your own SSH agent.
