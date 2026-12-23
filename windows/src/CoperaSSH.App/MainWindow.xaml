@@ -1,0 +1,38 @@
+<Window
+    x:Class="CoperaSSH.App.MainWindow"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+  <Grid x:Name="Root" KeyboardAcceleratorPlacementMode="Hidden">
+    <Grid.RowDefinitions>
+      <RowDefinition Height="Auto" />
+      <RowDefinition Height="*" />
+      <RowDefinition Height="Auto" />
+    </Grid.RowDefinitions>
+    <Border x:Name="PlainBackground" Grid.RowSpan="3" Background="{ThemeResource SolidBackgroundFillColorBaseAltBrush}" />
+    <TabView
+        x:Name="TabStrip"
+        VerticalAlignment="Top"
+        AddTabButtonClick="OnAddTab"
+        AutomationProperties.Name="Tabs"
+        CanDragTabs="False"
+        CanReorderTabs="False"
+        SelectionChanged="OnTabSelected"
+        TabCloseRequested="OnTabCloseRequested"
+        TabWidthMode="Equal">
+      <TabView.TabStripHeader>
+        <Image x:Name="AppIcon" Width="16" Height="16" Margin="16,0,8,0" />
+      </TabView.TabStripHeader>
+      <TabView.TabStripFooter>
+        <Grid x:Name="DragRegion" MinWidth="188" Background="Transparent" />
+      </TabView.TabStripFooter>
+    </TabView>
+    <Grid x:Name="Pages" Grid.Row="1" Background="{ThemeResource LayerOnMicaBaseAltFillColorDefaultBrush}" />
+    <Grid x:Name="Bars" Grid.Row="2" Background="{ThemeResource LayerOnMicaBaseAltFillColorDefaultBrush}" Visibility="Collapsed">
+      <StackPanel MaxWidth="560" Margin="24,8,24,16" HorizontalAlignment="Center" Spacing="8">
+        <InfoBar x:Name="MoveBar" Title="Some items are still on this PC only" IsClosable="False" Severity="Warning" />
+        <InfoBar x:Name="StoppedMoveBar" Title="Not everything was moved" Severity="Warning" />
+      </StackPanel>
+    </Grid>
+    <InfoBar x:Name="NoticeBar" Grid.Row="1" MaxWidth="560" Margin="24" HorizontalAlignment="Center" VerticalAlignment="Bottom" Severity="Success" />
+  </Grid>
+</Window>

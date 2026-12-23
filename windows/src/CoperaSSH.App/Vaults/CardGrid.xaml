@@ -1,0 +1,62 @@
+<UserControl
+    x:Class="CoperaSSH.App.Vaults.CardGrid"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:controls="using:CoperaSSH.App.Controls"
+    xmlns:core="using:CoperaSSH.Core"
+    xmlns:desktop="using:CoperaSSH.Desktop"
+    xmlns:vaults="using:CoperaSSH.App.Vaults">
+  <UserControl.Resources>
+    <CollectionViewSource x:Name="Source" IsSourceGrouped="True" />
+  </UserControl.Resources>
+  <GridView
+      x:Name="Cards"
+      Padding="24,8,12,24"
+      ContainerContentChanging="OnContainerChanging"
+      ContextRequested="OnContextRequested"
+      DoubleTapped="OnDoubleTapped"
+      IsItemClickEnabled="True"
+      ItemClick="OnItemClick"
+      ItemsSource="{x:Bind Source.View, Mode=OneWay}"
+      PreviewKeyDown="OnPreviewKeyDown"
+      SelectionMode="Single"
+      SizeChanged="OnSizeChanged">
+    <GridView.ItemContainerStyle>
+      <Style BasedOn="{StaticResource DefaultGridViewItemStyle}" TargetType="GridViewItem">
+        <Setter Property="Margin" Value="0,0,12,12" />
+        <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+        <Setter Property="CornerRadius" Value="8" />
+      </Style>
+    </GridView.ItemContainerStyle>
+    <GridView.ItemTemplate>
+      <DataTemplate x:DataType="desktop:CardModel">
+        <vaults:ItemCard Card="{x:Bind}" EditRequested="OnEditRequested" />
+      </DataTemplate>
+    </GridView.ItemTemplate>
+    <GridView.ItemsPanel>
+      <ItemsPanelTemplate>
+        <ItemsWrapGrid Orientation="Horizontal" />
+      </ItemsPanelTemplate>
+    </GridView.ItemsPanel>
+    <GridView.GroupStyle>
+      <GroupStyle HidesIfEmpty="True">
+        <GroupStyle.HeaderContainerStyle>
+          <Style TargetType="GridViewHeaderItem">
+            <Setter Property="Template">
+              <Setter.Value>
+                <ControlTemplate TargetType="GridViewHeaderItem">
+                  <ContentPresenter Margin="2,8,0,10" Content="{TemplateBinding Content}" ContentTemplate="{TemplateBinding ContentTemplate}" />
+                </ControlTemplate>
+              </Setter.Value>
+            </Setter>
+          </Style>
+        </GroupStyle.HeaderContainerStyle>
+        <GroupStyle.HeaderTemplate>
+          <DataTemplate x:DataType="desktop:CardSection">
+            <TextBlock AutomationProperties.HeadingLevel="Level2" Style="{StaticResource BodyStrongTextBlockStyle}" Text="{x:Bind Title}" />
+          </DataTemplate>
+        </GroupStyle.HeaderTemplate>
+      </GroupStyle>
+    </GridView.GroupStyle>
+  </GridView>
+</UserControl>

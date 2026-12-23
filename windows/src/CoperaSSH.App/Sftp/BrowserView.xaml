@@ -1,0 +1,129 @@
+<UserControl
+    x:Class="CoperaSSH.App.Sftp.BrowserView"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:files="using:CoperaSSH.Sftp"
+    xmlns:sftp="using:CoperaSSH.App.Sftp"
+    KeyDown="OnKeyDown"
+    UseSystemFocusVisuals="False">
+  <UserControl.Resources>
+    <SolidColorBrush x:Key="ButtonBackgroundDisabled" Color="Transparent" />
+    <SolidColorBrush x:Key="ButtonBorderBrushDisabled" Color="Transparent" />
+  </UserControl.Resources>
+  <Grid>
+    <Grid.RowDefinitions>
+      <RowDefinition Height="Auto" />
+      <RowDefinition Height="Auto" />
+      <RowDefinition Height="Auto" />
+      <RowDefinition Height="*" />
+      <RowDefinition Height="Auto" />
+    </Grid.RowDefinitions>
+
+    <Grid Padding="8,10,12,6" ColumnSpacing="8">
+      <Grid.ColumnDefinitions>
+        <ColumnDefinition Width="*" />
+        <ColumnDefinition Width="Auto" />
+        <ColumnDefinition Width="Auto" />
+      </Grid.ColumnDefinitions>
+      <Button x:Name="SourceButton" Padding="8,4,12,4" Background="{ThemeResource SubtleFillColorTransparentBrush}" BorderBrush="Transparent" Click="OnPickHost" ToolTipService.ToolTip="Choose another host">
+        <Grid ColumnSpacing="10">
+          <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="Auto" />
+            <ColumnDefinition Width="*" />
+          </Grid.ColumnDefinitions>
+          <Border Width="26" Height="26" Background="{ThemeResource TileBrush}" CornerRadius="5">
+            <FontIcon x:Name="SourceIcon" FontSize="13" Foreground="{ThemeResource TileGlyphBrush}" />
+          </Border>
+          <TextBlock x:Name="SourceText" Grid.Column="1" VerticalAlignment="Center" Style="{StaticResource BodyStrongTextBlockStyle}" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" />
+        </Grid>
+      </Button>
+      <TextBox x:Name="FilterBox" Grid.Column="1" Width="150" VerticalAlignment="Center" AutomationProperties.Name="Filter by name" IsSpellCheckEnabled="False" KeyDown="OnFilterKeyDown" PlaceholderText="Filter" TextChanged="OnFilterTyped" />
+      <DropDownButton x:Name="ActionsButton" Grid.Column="2" VerticalAlignment="Center" Content="Actions" />
+    </Grid>
+
+    <Grid Grid.Row="1" Padding="12,0,12,6" ColumnSpacing="2">
+      <Grid.ColumnDefinitions>
+        <ColumnDefinition Width="Auto" />
+        <ColumnDefinition Width="Auto" />
+        <ColumnDefinition Width="Auto" />
+        <ColumnDefinition Width="Auto" />
+        <ColumnDefinition Width="*" />
+        <ColumnDefinition Width="24" />
+      </Grid.ColumnDefinitions>
+      <Button x:Name="BackButton" AutomationProperties.Name="Back" Click="OnBack" Style="{StaticResource IconButtonStyle}" ToolTipService.ToolTip="Back (Alt+Left)">
+        <FontIcon FontSize="14" Glyph="&#xE72B;" />
+      </Button>
+      <Button x:Name="ForwardButton" Grid.Column="1" AutomationProperties.Name="Forward" Click="OnForward" Style="{StaticResource IconButtonStyle}" ToolTipService.ToolTip="Forward (Alt+Right)">
+        <FontIcon FontSize="14" Glyph="&#xE72A;" />
+      </Button>
+      <Button x:Name="UpButton" Grid.Column="2" AutomationProperties.Name="Up to the parent folder" Click="OnUp" Style="{StaticResource IconButtonStyle}" ToolTipService.ToolTip="Up (Alt+Up)">
+        <FontIcon FontSize="14" Glyph="&#xE74A;" />
+      </Button>
+      <Button x:Name="PlacesButton" Grid.Column="3" AutomationProperties.Name="Home and drives" Style="{StaticResource IconButtonStyle}" ToolTipService.ToolTip="Home and drives">
+        <FontIcon FontSize="14" Glyph="&#xE80F;" />
+      </Button>
+      <Grid x:Name="PathArea" Grid.Column="4" Height="32" Padding="8,0" Background="Transparent" Tapped="OnPathTapped" ToolTipService.ToolTip="Click the empty part to type a path (Ctrl+L)">
+        <BreadcrumbBar x:Name="Path" VerticalAlignment="Center" AutomationProperties.Name="Path" ItemClicked="OnCrumbClicked">
+          <BreadcrumbBar.ItemTemplate>
+            <DataTemplate x:DataType="sftp:PathPart">
+              <TextBlock Text="{x:Bind Name}" />
+            </DataTemplate>
+          </BreadcrumbBar.ItemTemplate>
+        </BreadcrumbBar>
+      </Grid>
+      <TextBox x:Name="PathBox" Grid.Column="4" AutomationProperties.Name="Path" IsSpellCheckEnabled="False" KeyDown="OnPathKeyDown" LostFocus="OnPathLostFocus" Visibility="Collapsed" />
+      <ProgressRing x:Name="Busy" Grid.Column="5" Width="16" Height="16" AutomationProperties.Name="Loading" IsActive="False" />
+    </Grid>
+
+    <Border Grid.Row="2" BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}" BorderThickness="0,1">
+      <Grid Padding="4,0,9,0">
+        <Grid.ColumnDefinitions>
+          <ColumnDefinition Width="*" />
+          <ColumnDefinition x:Name="DateColumn" />
+          <ColumnDefinition x:Name="SizeColumn" />
+          <ColumnDefinition x:Name="KindColumn" />
+        </Grid.ColumnDefinitions>
+        <Button x:Name="NameHeader" Click="OnSortByName" Style="{StaticResource ColumnHeaderStyle}" />
+        <Button x:Name="DateHeader" Grid.Column="1" Click="OnSortByDate" Style="{StaticResource ColumnHeaderStyle}" />
+        <Button x:Name="SizeHeader" Grid.Column="2" Click="OnSortBySize" Style="{StaticResource ColumnHeaderStyle}" />
+        <Button x:Name="KindHeader" Grid.Column="3" Click="OnSortByKind" Style="{StaticResource ColumnHeaderStyle}" />
+      </Grid>
+    </Border>
+
+    <ListView
+        x:Name="Files"
+        Grid.Row="3"
+        AllowDrop="True"
+        AutomationProperties.Name="Files"
+        CanDragItems="True"
+        ContextRequested="OnMenuRequested"
+        DoubleTapped="OnDoubleTapped"
+        DragItemsCompleted="OnDragEnded"
+        DragItemsStarting="OnDragStarting"
+        DragLeave="OnDragLeave"
+        DragOver="OnDragOver"
+        Drop="OnDrop"
+        ItemContainerStyle="{StaticResource FileListItemStyle}"
+        PreviewKeyDown="OnListKeyDown"
+        SelectionChanged="OnSelectionChanged"
+        SelectionMode="Extended"
+        SizeChanged="OnListSizeChanged"
+        Tapped="OnListTapped">
+      <ListView.ItemTemplate>
+        <DataTemplate>
+          <sftp:FileRowView />
+        </DataTemplate>
+      </ListView.ItemTemplate>
+      <ListView.ItemContainerTransitions>
+        <TransitionCollection />
+      </ListView.ItemContainerTransitions>
+    </ListView>
+    <TextBlock x:Name="EmptyText" Grid.Row="3" Margin="24,48,24,0" HorizontalAlignment="Center" VerticalAlignment="Top" IsHitTestVisible="False" Style="{StaticResource SecondaryTextStyle}" />
+
+    <InfoBar x:Name="Notice" Grid.Row="4" CloseButtonClick="OnNoticeClosed" CornerRadius="0" IsOpen="False" Severity="Warning">
+      <InfoBar.ActionButton>
+        <Button x:Name="ReconnectButton" Click="OnReconnect" Content="Reconnect" />
+      </InfoBar.ActionButton>
+    </InfoBar>
+  </Grid>
+</UserControl>

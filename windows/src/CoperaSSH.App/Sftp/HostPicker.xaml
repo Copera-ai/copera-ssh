@@ -1,0 +1,49 @@
+<UserControl
+    x:Class="CoperaSSH.App.Sftp.HostPicker"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:desktop="using:CoperaSSH.Desktop"
+    KeyDown="OnKeyDown">
+  <Grid Padding="20,16,20,0" RowSpacing="12">
+    <Grid.RowDefinitions>
+      <RowDefinition Height="Auto" />
+      <RowDefinition Height="Auto" />
+      <RowDefinition Height="*" />
+    </Grid.RowDefinitions>
+    <Grid>
+      <TextBlock VerticalAlignment="Center" AutomationProperties.HeadingLevel="Level1" Style="{StaticResource SubtitleTextBlockStyle}" Text="Choose a host" />
+      <Button HorizontalAlignment="Right" AutomationProperties.Name="Back to the pane" Click="OnClose" Style="{StaticResource IconButtonStyle}" ToolTipService.ToolTip="Close (Esc)">
+        <FontIcon FontSize="12" Glyph="&#xE711;" />
+      </Button>
+    </Grid>
+    <TextBox x:Name="SearchBox" Grid.Row="1" AutomationProperties.Name="Search hosts" IsSpellCheckEnabled="False" KeyDown="OnSearchKeyDown" PlaceholderText="Search hosts" TextChanged="OnTyped" />
+    <ListView x:Name="Hosts" Grid.Row="2" AutomationProperties.Name="Hosts" IsItemClickEnabled="True" ItemClick="OnClicked" SelectionMode="None">
+      <ListView.Header>
+        <Button x:Name="LocalButton" Margin="0,0,0,8" Padding="12,8" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Click="OnLocal">
+          <StackPanel Orientation="Horizontal" Spacing="12">
+            <FontIcon FontSize="16" Glyph="&#xE7F8;" />
+            <TextBlock Text="This PC" />
+          </StackPanel>
+        </Button>
+      </ListView.Header>
+      <ListView.ItemTemplate>
+        <DataTemplate x:DataType="desktop:CardModel">
+          <Grid Padding="0,8" ColumnSpacing="12">
+            <Grid.ColumnDefinitions>
+              <ColumnDefinition Width="Auto" />
+              <ColumnDefinition Width="*" />
+            </Grid.ColumnDefinitions>
+            <Border Width="32" Height="32" Background="{ThemeResource TileBrush}" CornerRadius="6">
+              <FontIcon FontSize="15" Foreground="{ThemeResource TileGlyphBrush}" Glyph="&#xE977;" />
+            </Border>
+            <StackPanel Grid.Column="1" VerticalAlignment="Center">
+              <TextBlock Style="{StaticResource BodyStrongTextBlockStyle}" Text="{x:Bind Title}" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" />
+              <TextBlock Style="{StaticResource SecondaryTextStyle}" Text="{x:Bind Subtitle}" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" />
+            </StackPanel>
+          </Grid>
+        </DataTemplate>
+      </ListView.ItemTemplate>
+    </ListView>
+    <TextBlock x:Name="EmptyText" Grid.Row="2" Margin="0,96,0,0" HorizontalAlignment="Center" VerticalAlignment="Top" Style="{StaticResource SecondaryTextStyle}" />
+  </Grid>
+</UserControl>

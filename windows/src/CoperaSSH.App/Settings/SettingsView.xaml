@@ -1,0 +1,63 @@
+<UserControl
+    x:Class="CoperaSSH.App.Settings.SettingsView"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:controls="using:CoperaSSH.App.Controls"
+    xmlns:core="using:CoperaSSH.Core"
+    xmlns:desktop="using:CoperaSSH.Desktop"
+    xmlns:settings="using:CoperaSSH.App.Settings"
+    xmlns:vaults="using:CoperaSSH.App.Vaults">
+  <ScrollViewer Padding="24,20,24,24">
+    <Grid>
+      <Grid.ColumnDefinitions>
+        <ColumnDefinition Width="*" MaxWidth="720" />
+      </Grid.ColumnDefinitions>
+      <StackPanel Spacing="16">
+      <TextBlock AutomationProperties.HeadingLevel="Level1" Style="{StaticResource TitleTextBlockStyle}" Text="Settings" />
+      <StackPanel Style="{StaticResource PanelCardStyle}">
+        <TextBlock Style="{StaticResource BodyStrongTextBlockStyle}" Text="Appearance" />
+        <controls:ChoiceBox x:Name="ThemeChoice" MinWidth="220" Header="App theme" SelectionChanged="OnThemeChosen">
+          <ComboBoxItem Content="Use Windows setting" />
+          <ComboBoxItem Content="Light" />
+          <ComboBoxItem Content="Dark" />
+        </controls:ChoiceBox>
+      </StackPanel>
+      <StackPanel Style="{StaticResource PanelCardStyle}">
+        <TextBlock AutomationProperties.HeadingLevel="Level2" Style="{StaticResource BodyStrongTextBlockStyle}" Text="Terminal" />
+        <StackPanel Orientation="Horizontal" Spacing="16">
+          <controls:ChoiceBox x:Name="FontChoice" MinWidth="220" Header="Font" SelectionChanged="OnFontChosen" />
+          <NumberBox x:Name="FontSizeBox" MinWidth="140" Header="Text size" Maximum="32" Minimum="9" SmallChange="1" SpinButtonPlacementMode="Inline" ValueChanged="OnNumberChanged" />
+        </StackPanel>
+        <TextBlock x:Name="FontSample" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Text="The quick brown fox jumps over the lazy dog 0123456789" TextTrimming="CharacterEllipsis" />
+        <controls:ThemeBox x:Name="TerminalThemeChoice" MinWidth="220" HorizontalAlignment="Left" Header="Theme" />
+        <TextBlock Style="{StaticResource SecondaryTextStyle}" Text="Hosts with their own theme keep it." />
+        <StackPanel Orientation="Horizontal" Spacing="16">
+          <controls:ChoiceBox x:Name="CursorChoice" MinWidth="160" Header="Cursor" SelectionChanged="OnCursorChosen">
+            <ComboBoxItem Content="Block" />
+            <ComboBoxItem Content="Underline" />
+            <ComboBoxItem Content="Bar" />
+          </controls:ChoiceBox>
+          <ToggleSwitch x:Name="BlinkSwitch" Header="Blinking cursor" Toggled="OnBlinkToggled" />
+          <controls:ChoiceBox x:Name="BellChoice" MinWidth="160" Header="Bell" SelectionChanged="OnBellChosen">
+            <ComboBoxItem Content="Off" />
+            <ComboBoxItem Content="Sound" />
+            <ComboBoxItem Content="Flash" />
+          </controls:ChoiceBox>
+        </StackPanel>
+        <StackPanel Orientation="Horizontal" Spacing="16">
+          <NumberBox x:Name="ScrollbackBox" MinWidth="180" Header="Scrollback, in lines" Maximum="200000" Minimum="0" SmallChange="1000" SpinButtonPlacementMode="Inline" ValueChanged="OnNumberChanged" />
+          <NumberBox x:Name="KeepaliveBox" MinWidth="180" Header="Keepalive, in seconds" Maximum="3600" Minimum="0" SmallChange="5" SpinButtonPlacementMode="Inline" ValueChanged="OnNumberChanged" />
+        </StackPanel>
+        <TextBlock Style="{StaticResource SecondaryTextStyle}" Text="Keepalive applies to new connections. 0 turns it off." />
+      </StackPanel>
+      <settings:AccountCard x:Name="Account" />
+      <settings:UpdatesCard x:Name="Updates" />
+      <StackPanel Style="{StaticResource PanelCardStyle}">
+        <TextBlock Style="{StaticResource BodyStrongTextBlockStyle}" Text="About" />
+        <TextBlock x:Name="VersionText" />
+        <HyperlinkButton Padding="0" Click="OnLicencesClicked" Content="Open source licences" />
+      </StackPanel>
+      </StackPanel>
+    </Grid>
+  </ScrollViewer>
+</UserControl>

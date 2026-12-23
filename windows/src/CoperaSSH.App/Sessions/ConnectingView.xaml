@@ -1,0 +1,52 @@
+<UserControl
+    x:Class="CoperaSSH.App.Sessions.ConnectingView"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:sessions="using:CoperaSSH.App.Sessions"
+    AutomationProperties.Name="Connecting"
+    IsTabStop="True"
+    UseSystemFocusVisuals="False">
+  <Grid x:Name="Root" Background="{ThemeResource SolidBackgroundFillColorBaseBrush}">
+    <ScrollViewer>
+      <!-- Directly in the ScrollViewer, a panel with a MaxWidth moves sideways with the width of its texts. -->
+      <Grid>
+      <StackPanel MaxWidth="508" Padding="24,72,24,40" Spacing="28">
+        <Grid ColumnSpacing="12">
+          <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="Auto" />
+            <ColumnDefinition Width="*" />
+            <ColumnDefinition Width="Auto" />
+            <ColumnDefinition Width="Auto" />
+          </Grid.ColumnDefinitions>
+          <Border Width="40" Height="40" Background="{ThemeResource TileBrush}" CornerRadius="8">
+            <FontIcon FontSize="18" Foreground="{ThemeResource TileGlyphBrush}" Glyph="&#xE977;" />
+          </Border>
+          <StackPanel Grid.Column="1" VerticalAlignment="Center">
+            <TextBlock x:Name="TitleText" AutomationProperties.HeadingLevel="Level1" Style="{StaticResource BodyStrongTextBlockStyle}" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" />
+            <TextBlock x:Name="EndpointText" Style="{StaticResource SecondaryTextStyle}" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" />
+          </StackPanel>
+          <Button x:Name="CopyLogButton" Grid.Column="2" Click="OnCopyLog" Content="Copy log" Visibility="Collapsed" />
+          <ToggleButton x:Name="LogButton" Grid.Column="3" Click="OnToggleLog" Content="Show log" />
+        </Grid>
+        <sessions:TrackView x:Name="Track" />
+        <StackPanel Spacing="12">
+          <ContentControl x:Name="Question" HorizontalContentAlignment="Stretch" IsTabStop="False" />
+          <TextBlock x:Name="RetryText" Style="{StaticResource SecondaryTextStyle}" Visibility="Collapsed" />
+        </StackPanel>
+        <Border
+            x:Name="LogCard"
+            MaxHeight="260"
+            Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+            BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+            BorderThickness="1"
+            CornerRadius="8"
+            Visibility="Collapsed">
+          <ScrollViewer x:Name="LogScroller" Padding="16,12">
+            <TextBlock x:Name="LogText" AutomationProperties.Name="Connection log" Style="{StaticResource MonospaceTextStyle}" TextWrapping="Wrap" />
+          </ScrollViewer>
+        </Border>
+      </StackPanel>
+      </Grid>
+    </ScrollViewer>
+  </Grid>
+</UserControl>

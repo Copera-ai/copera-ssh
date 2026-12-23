@@ -1,0 +1,77 @@
+<UserControl
+    x:Class="CoperaSSH.App.Details.NewKeyView"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:controls="using:CoperaSSH.App.Controls"
+    xmlns:core="using:CoperaSSH.Core"
+    xmlns:desktop="using:CoperaSSH.Desktop"
+    xmlns:vaults="using:CoperaSSH.App.Vaults">
+  <StackPanel Spacing="12">
+    <SelectorBar x:Name="Modes" AutomationProperties.Name="How to add the key" SelectionChanged="OnModeChosen">
+      <SelectorBarItem x:Name="PasteItem" Text="Paste" />
+      <SelectorBarItem x:Name="ImportItem" Text="Import" />
+      <SelectorBarItem x:Name="GenerateItem" Text="Generate" />
+    </SelectorBar>
+
+    <StackPanel Style="{StaticResource PanelCardStyle}">
+      <TextBox Header="Label" Text="{x:Bind Model.Label, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+
+      <TextBlock x:Name="KeyLabel" Text="Private key" />
+      <TextBox
+          x:Name="KeyBox"
+          Height="180"
+          Margin="0,-6,0,0"
+          AcceptsReturn="True"
+          FontFamily="Cascadia Mono, Consolas"
+          FontSize="11"
+          AutomationProperties.LabeledBy="{x:Bind KeyLabel}"
+          IsSpellCheckEnabled="False"
+          IsTextPredictionEnabled="False"
+          PlaceholderText="-----BEGIN OPENSSH PRIVATE KEY-----"
+          Text="{x:Bind Model.PastedKey, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+
+      <Border
+          x:Name="DropArea"
+          Padding="16,20"
+          AllowDrop="True"
+          Background="{ThemeResource SubtleFillColorSecondaryBrush}"
+          BorderBrush="{ThemeResource ControlStrongStrokeColorDefaultBrush}"
+          BorderThickness="1"
+          CornerRadius="6"
+          DragOver="OnDragOver"
+          Drop="OnDrop">
+        <StackPanel Spacing="8">
+          <FontIcon FontSize="24" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Glyph="&#xE8E5;" />
+          <TextBlock x:Name="FileText" HorizontalAlignment="Center" TextTrimming="CharacterEllipsis" />
+          <TextBlock HorizontalAlignment="Center" Style="{StaticResource SecondaryTextStyle}" Text="OpenSSH, PEM (PKCS#1, SEC1, PKCS#8) or PuTTY .ppk" TextAlignment="Center" TextWrapping="Wrap" />
+          <Button HorizontalAlignment="Center" Click="OnChooseFile" Content="Choose key file…" />
+        </StackPanel>
+      </Border>
+
+      <controls:ChoiceBox x:Name="TypeBox" HorizontalAlignment="Stretch" DisplayMemberPath="Title" Header="Key type" SelectionChanged="OnTypeChosen" />
+      <TextBlock x:Name="TypeHint" Style="{StaticResource SecondaryTextStyle}" TextWrapping="Wrap" />
+
+      <StackPanel Spacing="4" Visibility="{x:Bind controls:Show.IfText(Model.Summary), Mode=OneWay}">
+        <StackPanel Orientation="Horizontal" Spacing="6">
+          <FontIcon FontSize="12" Foreground="{ThemeResource SystemFillColorSuccessBrush}" Glyph="&#xE73E;" />
+          <TextBlock Foreground="{ThemeResource SystemFillColorSuccessBrush}" Style="{StaticResource CaptionTextBlockStyle}" Text="{x:Bind Model.Summary, Mode=OneWay}" />
+        </StackPanel>
+        <TextBlock Foreground="{ThemeResource TextFillColorSecondaryBrush}" Style="{StaticResource MonospaceTextStyle}" Text="{x:Bind Model.Fingerprint, Mode=OneWay}" TextWrapping="Wrap" />
+      </StackPanel>
+    </StackPanel>
+
+    <StackPanel Style="{StaticResource PanelCardStyle}" Visibility="{x:Bind controls:Show.If(Model.ShowsPassphrase), Mode=OneWay}">
+      <TextBlock
+          Style="{StaticResource SecondaryTextStyle}"
+          Text="This key is encrypted. Enter its passphrase to import it."
+          TextWrapping="Wrap"
+          Visibility="{x:Bind controls:Show.If(Model.NeedsPassphrase), Mode=OneWay}" />
+      <PasswordBox x:Name="PassphraseBox" Header="Passphrase" KeyDown="OnPassphraseKeyDown" Password="{x:Bind Model.Passphrase, Mode=TwoWay}" />
+      <CheckBox Content="Save passphrase in the vault" IsChecked="{x:Bind Model.SavesPassphrase, Mode=TwoWay}" IsEnabled="{x:Bind Model.CanSavePassphrase, Mode=OneWay}" />
+    </StackPanel>
+
+    <TextBlock Style="{StaticResource ErrorTextStyle}" Text="{x:Bind Model.Error, Mode=OneWay}" TextWrapping="Wrap" Visibility="{x:Bind controls:Show.IfText(Model.Error), Mode=OneWay}" />
+    <Button HorizontalAlignment="Stretch" Click="OnSave" Content="{x:Bind Model.SaveTitle, Mode=OneWay}" IsEnabled="{x:Bind Model.CanSave, Mode=OneWay}" Style="{StaticResource AccentButtonStyle}" />
+    <Button HorizontalAlignment="Stretch" Click="OnCancel" Content="Cancel" Visibility="{x:Bind controls:Show.If(Model.IsWorking), Mode=OneWay}" />
+  </StackPanel>
+</UserControl>

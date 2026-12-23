@@ -1,0 +1,54 @@
+<UserControl
+    x:Class="CoperaSSH.App.Details.DetailsPane"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:controls="using:CoperaSSH.App.Controls"
+    xmlns:core="using:CoperaSSH.Core"
+    xmlns:desktop="using:CoperaSSH.Desktop"
+    xmlns:vaults="using:CoperaSSH.App.Vaults">
+  <Grid Background="{ThemeResource LayerFillColorDefaultBrush}" BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}" BorderThickness="1,0,0,0">
+    <Grid.RowDefinitions>
+      <RowDefinition Height="56" />
+      <RowDefinition Height="*" />
+      <RowDefinition Height="Auto" />
+    </Grid.RowDefinitions>
+
+    <Grid Padding="16,0,8,0" ColumnSpacing="4">
+      <Grid.ColumnDefinitions>
+        <ColumnDefinition Width="Auto" />
+        <ColumnDefinition Width="*" />
+        <ColumnDefinition Width="Auto" />
+        <ColumnDefinition Width="Auto" />
+        <ColumnDefinition Width="Auto" />
+      </Grid.ColumnDefinitions>
+      <Button x:Name="BackButton" AutomationProperties.Name="Back" Click="OnBack" Style="{StaticResource IconButtonStyle}" ToolTipService.ToolTip="Back">
+        <FontIcon FontSize="14" Glyph="&#xE72B;" />
+      </Button>
+      <StackPanel Grid.Column="1" VerticalAlignment="Center">
+        <TextBlock x:Name="TitleText" AutomationProperties.HeadingLevel="Level2" Style="{StaticResource BodyStrongTextBlockStyle}" />
+        <TextBlock x:Name="VaultText" Style="{StaticResource SecondaryTextStyle}" TextTrimming="CharacterEllipsis" />
+      </StackPanel>
+      <Grid Grid.Column="2" Width="24">
+        <ProgressRing x:Name="SavingRing" Width="14" Height="14" AutomationProperties.Name="Saving" IsActive="False" />
+        <FontIcon x:Name="SavedIcon" AutomationProperties.Name="Saved" FontSize="14" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Glyph="&#xE73E;" Visibility="Collapsed" />
+      </Grid>
+      <Button x:Name="MoreButton" Grid.Column="3" AutomationProperties.Name="More" Click="OnMore" Style="{StaticResource IconButtonStyle}" ToolTipService.ToolTip="More">
+        <FontIcon FontSize="16" Glyph="&#xE712;" />
+      </Button>
+      <Button Grid.Column="4" AutomationProperties.Name="Close panel" Click="OnClose" Style="{StaticResource IconButtonStyle}" ToolTipService.ToolTip="Close panel">
+        <FontIcon FontSize="12" Glyph="&#xE8BB;" />
+      </Button>
+    </Grid>
+
+    <ScrollViewer x:Name="Scroller" Grid.Row="1" Padding="16,0,16,16" VerticalScrollBarVisibility="Auto" />
+
+    <Button
+        x:Name="ConnectButton"
+        Grid.Row="2"
+        Margin="16,12"
+        HorizontalAlignment="Stretch"
+        Click="OnConnect"
+        Content="Connect"
+        Style="{StaticResource AccentButtonStyle}" />
+  </Grid>
+</UserControl>

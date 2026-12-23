@@ -1,0 +1,55 @@
+<UserControl
+    x:Class="CoperaSSH.App.Details.HostDetailsView"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:controls="using:CoperaSSH.App.Controls"
+    xmlns:core="using:CoperaSSH.Core"
+    xmlns:desktop="using:CoperaSSH.Desktop"
+    xmlns:vaults="using:CoperaSSH.App.Vaults"
+    xmlns:details="using:CoperaSSH.App.Details">
+  <StackPanel Spacing="12">
+    <StackPanel Style="{StaticResource PanelCardStyle}">
+      <TextBox
+          x:Name="AddressBox"
+          Header="Address"
+          IsSpellCheckEnabled="False"
+          PlaceholderText="IP or hostname"
+          Text="{x:Bind Model.Address, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+    </StackPanel>
+
+    <StackPanel Style="{StaticResource PanelCardStyle}">
+      <TextBlock Style="{StaticResource BodyStrongTextBlockStyle}" Text="General" />
+      <TextBox Header="Label" IsEnabled="{x:Bind Model.IsSaved, Mode=OneWay}" Text="{x:Bind Model.Label, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+      <TextBox
+          AcceptsReturn="True"
+          Header="Comment"
+          IsEnabled="{x:Bind Model.IsSaved, Mode=OneWay}"
+          MaxHeight="160"
+          Text="{x:Bind Model.Comment, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+          TextWrapping="Wrap" />
+      <details:ParentField x:Name="ParentBox" />
+      <AutoSuggestBox
+          x:Name="TagBox"
+          GotFocus="OnTagFocus"
+          Header="Tags"
+          IsEnabled="{x:Bind Model.IsSaved, Mode=OneWay}"
+          PlaceholderText="Add a tag"
+          QuerySubmitted="OnTagSubmitted"
+          TextChanged="OnTagTyped" />
+      <controls:WrapPanel x:Name="TagChips" />
+    </StackPanel>
+
+    <details:SshFields x:Name="Ssh" />
+
+    <StackPanel Style="{StaticResource PanelCardStyle}">
+      <TextBlock Style="{StaticResource BodyStrongTextBlockStyle}" Text="Session" />
+      <TextBox
+          Header="Startup command"
+          IsEnabled="{x:Bind Model.IsSaved, Mode=OneWay}"
+          IsSpellCheckEnabled="False"
+          PlaceholderText="Runs after signing in"
+          Text="{x:Bind Model.StartupCommand, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+      <controls:ThemeBox x:Name="ThemeBox" Header="Terminal theme" />
+    </StackPanel>
+  </StackPanel>
+</UserControl>
