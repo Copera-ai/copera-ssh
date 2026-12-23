@@ -162,15 +162,22 @@ public actor TransferQueue: TransferEnqueuing {
         }
     }
 
-    /// Resolves a conflict through the sticky answer, the policy, or the handler.
-    func resolve(_ conflict: TransferConflict) async -> ConflictResolution {
+    /// The answer that needs no question. An answer about files must not remove a folder.
+    func knownResolution(replacesOtherKind: Bool) -> ConflictResolution? {
+        if replacesOtherKind {
+            if case let .always(resolution) = options.conflictPolicy, resolution != .overwrite { return resolution }
+            return nil
+        }
         if let stickyResolution { return stickyResolution }
         if case let .always(resolution) = options.conflictPolicy { return resolution }
-        guard let conflictHandler else { return .cancel }
-        let decision = await conflictHandler(conflict)
-        if decision.applyToAll { stickyResolution = decision.resolution }
-        return decision.resolution
+        return nil
     }
 
-    var hasConflictHandler: Bool { conflictHandler != nil || options.conflictPolicy != .ask }
+    /// Asks the handler. Fails when there is none.
+    func ask(_ conflict: TransferConflict) async throws -> ConflictResolution {
+        guard let conflictHandler else { throw SFTPError.destinationExists(conflict.destinationPath) }
+        let decision = await conflictHandler(conflict)
+        if decision.applyToAll, !conflict.replacesOtherKind { stickyResolution = decision.resolution }
+        return decision.resolution
+    }
 }

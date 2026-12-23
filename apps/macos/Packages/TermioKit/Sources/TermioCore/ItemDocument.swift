@@ -90,7 +90,7 @@ public enum ItemDocument {
             id: id, vaultID: vaultID, address: address,
             label: fields.string("label"),
             comment: fields.string("comment"),
-            port: fields.int("port"),
+            port: fields.port(),
             username: fields.string("username"),
             password: fields.string("password"),
             keyID: fields.id("keyId"),
@@ -107,7 +107,7 @@ public enum ItemDocument {
         return HostGroup(
             id: id, vaultID: vaultID, name: name,
             parentID: fields.id("parentId"),
-            port: fields.int("port"),
+            port: fields.port(),
             username: fields.string("username"),
             password: fields.string("password"),
             keyID: fields.id("keyId"),
@@ -133,7 +133,7 @@ public enum ItemDocument {
               let keyType = fields.string("keyType"),
               let publicKey = fields.string("publicKey")
         else { return nil }
-        let port = fields.int("port") ?? 22
+        let port = fields.port() ?? 22
         let addedAt = fields.string("addedAt").flatMap(parseDate) ?? Date(timeIntervalSince1970: 0)
         return KnownHost(
             id: id, vaultID: vaultID, hostPattern: pattern, port: port, keyType: keyType, publicKey: publicKey,
@@ -175,7 +175,8 @@ private extension [String: JSONValue] {
 
     mutating func string(_ key: String) -> String? { take(key) { $0.stringValue != nil }?.stringValue }
 
-    mutating func int(_ key: String) -> Int? { take(key) { $0.intValue != nil }?.intValue }
+    /// 1 to 65535; anything else reads as not set and stays as it is.
+    mutating func port() -> Int? { take("port") { $0.intValue.map((1...65_535).contains) ?? false }?.intValue }
 
     mutating func id(_ key: String) -> ItemID? {
         take(key) { $0.stringValue.flatMap(ItemID.init(string:)) != nil }?.stringValue.flatMap(ItemID.init(string:))

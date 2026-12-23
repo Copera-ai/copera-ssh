@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import GRDB
 import TermioCore
@@ -118,6 +119,15 @@ public actor LocalVaultRepository: VaultRepository {
 
     private func notify(_ vault: VaultID?) {
         for continuation in subscribers.values { continuation.yield(VaultChange(vaultID: vault)) }
+    }
+
+    /// Another value every time an item is saved with other content, and the same one after a
+    /// relaunch. It is taken from the sealed item, so it tells nothing about what is in it.
+    public func itemVersions(in vault: VaultID) throws -> [ItemID: String] {
+        try cache.items(vaultId: vault.rawValue).reduce(into: [:]) { versions, record in
+            guard let id = ItemID(string: record.itemId), let blob = record.blob, !record.deleted else { return }
+            versions[id] = Data(SHA256.hash(data: blob)).base64EncodedString()
+        }
     }
 
     // MARK: Vaults

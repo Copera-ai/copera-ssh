@@ -99,7 +99,7 @@ extension APIClient {
         let bytes: URLSession.AsyncBytes
         let response: URLResponse
         do {
-            (bytes, response) = try await session.bytes(for: request)
+            (bytes, response) = try await session.bytes(for: request, delegate: RequestGuard())
         } catch {
             return .failed(retryAfter: nil)
         }

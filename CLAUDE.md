@@ -1,4 +1,4 @@
-# Termio — guide for agents
+# Copera SSH — guide for agents
 
 Read [README.md](README.md) for what the product is. This file is how to work
 on it. `AGENTS.md` is a symlink to this file (Codex and other agents). The

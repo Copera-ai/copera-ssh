@@ -43,10 +43,21 @@ extension AccountModel {
 
     /// Starts a check with a member (initiator), or resumes the open one between us.
     func startVerification(with userId: String, in vault: VaultID) async {
+        await openVerification { try await $0.startVerification(with: userId, in: vault) }
+    }
+
+    /// "Start over" after a verification failed.
+    func startVerificationOver() async {
+        guard let failed = verification?.verification else { return }
+        await openVerification { try await $0.startVerificationOver(failed) }
+    }
+
+    /// Shows what `start` returns, or the open verification that is in its way.
+    private func openVerification(_ start: (SyncedVaultRepository) async throws -> APIVerification) async {
         guard let repository else { return }
         await perform {
             do {
-                openVerification(try await repository.startVerification(with: userId, in: vault))
+                openVerification(try await start(repository))
             } catch let open as APIError where open.code == .verificationOpen {
                 await refreshVerifications()
                 let all = verifications.incoming + verifications.outgoing

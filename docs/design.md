@@ -1,4 +1,4 @@
-# Termio design language
+# Copera SSH design language
 
 Layout and interaction follow the plan (`docs/plan.md` §7–§8, local only).
 Everything visual is our own: no assets, icons, fonts or copy from any other

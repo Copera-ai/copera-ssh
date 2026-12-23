@@ -11,6 +11,10 @@ final class FakeAPI: TermioAPI {
     private let offline = Mutex(false)
     private let eventsMuted = Mutex(false)
     private let counts = Mutex<[String: Int]>([:])
+    private let dropped = Mutex<String?>(nil)
+    private let lost = Mutex<String?>(nil)
+    private let offlineAfterLoss = Mutex(false)
+    private let afterPin = Mutex<(@Sendable () async throws -> Void)?>(nil)
 
     /// `email`: who completes the Copera consent page on ``signIn(timeout:openURL:)``.
     init(server: FakeServer, email: String? = nil) {
@@ -35,7 +39,7 @@ final class FakeAPI: TermioAPI {
     /// The device bound to the current grant (server side).
     func deviceId() async -> String? { await currentGrant()?.deviceId }
 
-    /// Every call throws `APIClientError.transport("offline")`; SSE delivers nothing.
+    /// Every call throws `APIClientError.unreachable("offline")`; SSE delivers nothing.
     func setOffline(_ value: Bool) { offline.withLock { $0 = value } }
 
     var isOffline: Bool { offline.withLock { $0 } }
@@ -45,6 +49,35 @@ final class FakeAPI: TermioAPI {
 
     var hearsEvents: Bool { !isOffline && !eventsMuted.withLock { $0 } }
 
+    /// The next call of a method whose name starts with `prefix` never reaches the server.
+    func dropNext(_ prefix: String) { dropped.withLock { $0 = prefix } }
+
+    /// The server handles the next call of a method whose name starts with `prefix`, and its
+    /// answer never arrives. `thenOffline`: the connection is down from then on.
+    func loseAnswer(_ prefix: String, thenOffline: Bool = false) {
+        offlineAfterLoss.withLock { $0 = thenOffline }
+        lost.withLock { $0 = prefix }
+    }
+
+    /// Runs a write and forgets its answer when ``loseAnswer(_:thenOffline:)`` asked for it.
+    private func answered<T: Sendable>(_ name: String = #function, _ call: () async throws -> T) async throws -> T {
+        let result = try await call()
+        guard Self.take(lost, name) else { return result }
+        if offlineAfterLoss.withLock({ $0 }) { setOffline(true) }
+        throw APIClientError.transport("the answer was lost")
+    }
+
+    private static func take(_ armed: borrowing Mutex<String?>, _ name: String) -> Bool {
+        armed.withLock { prefix in
+            guard let wanted = prefix, name.hasPrefix(wanted) else { return false }
+            prefix = nil
+            return true
+        }
+    }
+
+    /// Runs once, after the server stored the next pin and before its answer arrives.
+    func afterNextPin(_ work: @escaping @Sendable () async throws -> Void) { afterPin.withLock { $0 = work } }
+
     /// Calls of methods whose name starts with `prefix` (e.g. `"changes"`).
     func callCount(_ prefix: String) -> Int {
         counts.withLock { $0.filter { $0.key.hasPrefix(prefix) }.values.reduce(0, +) }
@@ -52,7 +85,8 @@ final class FakeAPI: TermioAPI {
 
     private func online(_ name: String) throws {
         counts.withLock { $0[name, default: 0] += 1 }
-        if isOffline { throw APIClientError.transport("offline") }
+        if isOffline { throw APIClientError.unreachable("offline") }
+        if Self.take(dropped, name) { throw APIClientError.transport("the request was dropped") }
     }
 
     /// Like the real client: a dead grant clears the stored tokens and throws `notSignedIn`.
@@ -124,7 +158,7 @@ final class FakeAPI: TermioAPI {
     func keyBundle() async throws -> APIKeyBundle? { try await server.keyBundle(caller()) }
 
     func putKeyBundle(_ body: APIPutKeyBundleRequest, proof: Data) async throws -> APIKeyBundle {
-        try await server.putKeyBundle(caller(), body, proof: proof)
+        try await answered { try await server.putKeyBundle(caller("putKeyBundle"), body, proof: proof) }
     }
 
     func deviceKeys() async throws -> APIDeviceKeys { try await server.deviceKeys(caller()) }
@@ -134,7 +168,7 @@ final class FakeAPI: TermioAPI {
     }
 
     func putRecoveryWrap(_ recoveryWrap: String, proof: Data) async throws {
-        try await server.putRecoveryWrap(caller(), recoveryWrap, proof: proof)
+        try await answered { try await server.putRecoveryWrap(caller("putRecoveryWrap"), recoveryWrap, proof: proof) }
     }
 
     func identity(userId: String) async throws -> APIIdentity { try await server.identity(caller(), userId: userId) }
@@ -208,7 +242,13 @@ final class FakeAPI: TermioAPI {
     }
 
     func putPin(vaultId: String, subjectId: String, kind: APIPinKind, pin: String, proof: Data) async throws -> APIPin {
-        try await server.putPin(caller(), vaultId: vaultId, subjectId: subjectId, kind: kind, pin: pin, proof: proof)
+        let stored = try await server.putPin(caller(), vaultId: vaultId, subjectId: subjectId, kind: kind, pin: pin, proof: proof)
+        let work = afterPin.withLock { value in
+            defer { value = nil }
+            return value
+        }
+        try await work?()
+        return stored
     }
 
     func leaveVault(vaultId: String) async throws { try await server.leaveVault(caller(), vaultId: vaultId) }
@@ -233,19 +273,19 @@ final class FakeAPI: TermioAPI {
     func verification(id: String) async throws -> APIVerification { try await server.verification(caller(), id: id) }
 
     func acceptVerification(id: String, commitment: String) async throws -> APIVerification {
-        try await server.acceptVerification(caller(), id: id, commitment: commitment)
+        try await answered { try await server.acceptVerification(caller("acceptVerification"), id: id, commitment: commitment) }
     }
 
     func respondVerification(id: String, round: Int, nonce: String) async throws -> APIVerification {
-        try await server.respondVerification(caller(), id: id, round: round, nonce: nonce)
+        try await answered { try await server.respondVerification(caller("respondVerification"), id: id, round: round, nonce: nonce) }
     }
 
     func revealVerification(id: String, round: Int, nonce: String) async throws -> APIVerification {
-        try await server.revealVerification(caller(), id: id, round: round, nonce: nonce)
+        try await answered { try await server.revealVerification(caller("revealVerification"), id: id, round: round, nonce: nonce) }
     }
 
     func confirmVerification(id: String, round: Int, pin: String, proof: Data) async throws -> APIVerification {
-        try await server.confirmVerification(caller(), id: id, round: round, pin: pin, proof: proof)
+        try await answered { try await server.confirmVerification(caller("confirmVerification"), id: id, round: round, pin: pin, proof: proof) }
     }
 
     func restartVerification(id: String) async throws -> APIVerification { try await server.restartVerification(caller(), id: id) }
@@ -265,11 +305,11 @@ final class FakeAPI: TermioAPI {
     }
 
     func putItem(vaultId: String, itemId: String, _ body: APIPutItemRequest) async throws -> APIItemEnvelope {
-        try await server.putItem(caller(), vaultId: vaultId, itemId: itemId, body)
+        try await answered { try await server.putItem(caller("putItem"), vaultId: vaultId, itemId: itemId, body) }
     }
 
     func deleteItem(vaultId: String, itemId: String, baseRev: Int) async throws -> APIItemEnvelope {
-        try await server.deleteItem(caller(), vaultId: vaultId, itemId: itemId, baseRev: baseRev)
+        try await answered { try await server.deleteItem(caller("deleteItem"), vaultId: vaultId, itemId: itemId, baseRev: baseRev) }
     }
 
     func batch(vaultId: String, _ body: APIBatchRequest) async throws -> APIBatchResponse {

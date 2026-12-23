@@ -1,4 +1,4 @@
-# Termio for macOS. Requires Xcode, xcodegen and swiftlint (Homebrew).
+# Copera SSH for macOS. Requires Xcode, xcodegen and swiftlint (Homebrew).
 PROJECT      := Termio.xcodeproj
 SCHEME       := Termio
 DERIVED_DATA := build/DerivedData

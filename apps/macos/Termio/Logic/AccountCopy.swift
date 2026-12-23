@@ -27,12 +27,12 @@ enum AccountCopy {
     /// One line for a vault's sync state (sidebar footer, banners); nil when nothing to say.
     static func status(_ status: VaultSyncStatus) -> String? {
         switch status.phase {
-        case .synced: status.pendingChanges > 0 ? "\(status.pendingChanges) changes waiting to sync" : nil
+        case .synced: waiting(status) ?? held(status)
         case .syncing: "Syncing\u{2026}"
         case .offline:
-            status.pendingChanges > 0
-                ? "Offline \u{2014} \(status.pendingChanges) change\(status.pendingChanges == 1 ? "" : "s") will sync later"
-                : "Offline"
+            if waitingCount(status) > 0 { "Offline \u{2014} \(HeldCopy.changes(waitingCount(status))) will sync later" } else {
+                held(status).map { "Offline \u{2014} \($0)" } ?? "Offline"
+            }
         case .waitingForKey: "Waiting for new key"
         case .waitingForAccess: "Waiting for access"
         case .granterKeyChanged: "Security key changed"
@@ -40,6 +40,19 @@ enum AccountCopy {
         case .rotating: "Rotating keys\u{2026}"
         case let .error(message): "Sync error: \(message)"
         }
+    }
+
+    /// Changes that go out by themselves (the refused ones wait for a person).
+    private static func waitingCount(_ status: VaultSyncStatus) -> Int { max(0, status.pendingChanges - status.refusedChanges) }
+
+    private static func waiting(_ status: VaultSyncStatus) -> String? {
+        let count = waitingCount(status)
+        return count > 0 ? "\(HeldCopy.changes(count)) waiting to sync" : nil
+    }
+
+    private static func held(_ status: VaultSyncStatus) -> String? {
+        if status.refusedChanges > 0 { return "\(HeldCopy.changes(status.refusedChanges)) not saved to this vault" }
+        return status.unreadableItems > 0 ? "\(HeldCopy.items(status.unreadableItems)) can't be read" : nil
     }
 
     /// The recovery key split into its groups (`XXXX-XXXX-…` → ["XXXX", …]).

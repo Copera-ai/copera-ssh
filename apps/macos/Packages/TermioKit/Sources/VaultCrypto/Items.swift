@@ -60,17 +60,28 @@ public struct ItemCipher: Sendable {
 
     func sealPadded(_ padded: Data, itemId: ItemId, nonce: AES.GCM.Nonce) throws -> SealedItem {
         _ = try ItemPadding.unpad(padded)
-        let blob = try Seal.seal(padded, key: vaultKey.itemKey, label: .item, context: context(itemId), nonce: nonce)
+        return try sealBytes(padded, itemId: itemId, nonce: nonce)
+    }
+
+    /// Not checked in any way: only a rotation, which carries what other clients wrote, may use it.
+    func sealBytes(_ bytes: Data, itemId: ItemId, nonce: AES.GCM.Nonce = AES.GCM.Nonce()) throws -> SealedItem {
+        let blob = try Seal.seal(bytes, key: vaultKey.itemKey, label: .item, context: context(itemId), nonce: nonce)
         return SealedItem(id: itemId, keyVersion: keyVersion, blob: blob)
     }
 
     /// Opens to the raw padded bytes (validated). `authentication` for another key, vault or
     /// item id; `invalidInput` if the envelope's `keyVersion` is not this cipher's.
     public func openPadded(_ item: SealedItem) throws -> SecretBytes {
+        let padded = try openBytes(item)
+        _ = try ItemPadding.unpad(padded.data)
+        return padded
+    }
+
+    /// What was sealed, whatever it says: the same as ``openPadded(_:)`` without its check of the
+    /// padding. To compare versions and to seal them again, never to read them.
+    public func openBytes(_ item: SealedItem) throws -> SecretBytes {
         guard item.keyVersion == keyVersion else { throw VaultCryptoError.invalidInput("item keyVersion does not match the vault key") }
-        let padded = try Seal.open(item.blob, key: vaultKey.itemKey, label: .item, context: context(item.id))
-        _ = try ItemPadding.unpad(padded)
-        return SecretBytes(padded)
+        return try SecretBytes(Seal.open(item.blob, key: vaultKey.itemKey, label: .item, context: context(item.id)))
     }
 
     /// Opens and parses an item. Unknown kinds are returned, not rejected (§8.2).

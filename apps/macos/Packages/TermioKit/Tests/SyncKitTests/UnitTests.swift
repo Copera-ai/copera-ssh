@@ -65,9 +65,9 @@ import Testing
     @Test func migratesInMemory() throws {
         let cache = try SyncCache()
         let tables = try cache.writer.read { try String.fetchAll($0, sql: "SELECT name FROM sqlite_master WHERE type = 'table'") }
-        for table in ["meta", "vaults", "grants", "items", "outbox"] { #expect(tables.contains(table)) }
+        for table in ["meta", "vaults", "keyVersions", "grants", "items", "outbox", "pins", "kept", "sent", "moves"] { #expect(tables.contains(table)) }
         #expect(cache.fileURL == nil)
-        #expect(try cache.outboxCount() == 0)
+        #expect(try cache.unsentCount() == 0)
     }
 
     @Test func onDiskPermissionsAndReopen() throws {
@@ -84,7 +84,7 @@ import Testing
         #expect(fileMode == 0o600)
         // Re-opening runs the (already applied) migrations again and keeps the data.
         let reopened = try SyncCache(directory: directory)
-        #expect(try reopened.outboxCount() == 1)
+        #expect(try reopened.unsentCount() == 1)
         SyncCache.deleteFiles(in: directory)
         #expect(!FileManager.default.fileExists(atPath: directory.appending(path: "sync.sqlite").path))
     }
@@ -112,8 +112,8 @@ import Testing
         try cache.enqueue(vaultId: "v", itemId: "i", baseRev: 0, keyVersion: 1, blob: Data([1]))
         try cache.saveVault(VaultRecord(id: "v", info: Data("{}".utf8), cursor: 4, localMaxKeyVersion: 1, removed: false, position: 0))
         try cache.wipe()
-        #expect(try cache.outboxCount() == 0)
-        #expect(try cache.vaultRecords(includeRemoved: true).isEmpty)
+        #expect(try cache.unsentCount() == 0)
+        #expect(try cache.vaultRecords().isEmpty)
     }
 }
 

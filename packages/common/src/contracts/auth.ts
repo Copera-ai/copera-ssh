@@ -7,7 +7,7 @@ import {
   passwordSchema,
 } from "./primitives.js";
 
-export const DEVICE_PLATFORMS = ["macos", "web"] as const;
+export const DEVICE_PLATFORMS = ["macos", "windows", "web"] as const;
 export type DevicePlatform = (typeof DEVICE_PLATFORMS)[number];
 
 /** Identifies the client device a sign-in opens a session on. */

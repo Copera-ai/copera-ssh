@@ -58,19 +58,35 @@ enum Codec {
     }
 }
 
-/// Item plaintext ↔ the `TermioCore` document map. The JSON is parsed, never compared as bytes.
+/// Item plaintext ↔ the `TermioCore` document map. Documents are compared by field, never as bytes.
 enum ItemCodec {
     typealias Document = [String: TermioCore.JSONValue]
 
     static func seal(_ document: Document, itemId: ItemID, cipher: ItemCipher) throws -> Data {
-        let json = try JSONEncoder().encode(document)
-        let plaintext = try ItemPlaintext(json: json)
-        return try cipher.seal(plaintext, itemId: Codec.itemId(itemId)).blob
+        let plaintext = try ItemPlaintext(object: ItemJSON.object(document))
+        do {
+            return try cipher.seal(plaintext, itemId: Codec.itemId(itemId)).blob
+        } catch VaultCryptoError.padding {
+            throw SyncError.itemTooLarge
+        }
     }
 
     static func open(_ blob: Data, itemId: ItemID, keyVersion: Int, cipher: ItemCipher) throws -> Document {
         let plaintext = try cipher.open(SealedItem(id: Codec.itemId(itemId), keyVersion: keyVersion, blob: blob))
-        return try JSONDecoder().decode(Document.self, from: plaintext.encoded())
+        return ItemJSON.document(plaintext.object)
+    }
+
+    /// nil without a version, without its key, or when it does not open or is not an item.
+    static func open(_ version: SealedVersion?, itemId: ItemID, vaultId: VaultID, keys: [Int: VaultKey]) -> Document? {
+        guard let version, let key = keys[version.keyVersion], let vault = try? Codec.vaultObjectId(vaultId) else { return nil }
+        return try? open(version.blob, itemId: itemId, keyVersion: version.keyVersion, cipher: ItemCipher(vaultId: vault, vaultKey: key))
+    }
+
+    /// What was sealed, whatever it says; nil when the key is not here or did not seal it.
+    static func openBytes(_ version: SealedVersion, itemId: ItemID, vaultId: VaultID, keys: [Int: VaultKey]) -> SecretBytes? {
+        guard let key = keys[version.keyVersion], let vault = try? Codec.vaultObjectId(vaultId) else { return nil }
+        let sealed = SealedItem(id: Codec.itemId(itemId), keyVersion: version.keyVersion, blob: version.blob)
+        return try? ItemCipher(vaultId: vault, vaultKey: key).openBytes(sealed)
     }
 }
 

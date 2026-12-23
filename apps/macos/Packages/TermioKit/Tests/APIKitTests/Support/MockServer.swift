@@ -38,6 +38,13 @@ final class MockURLProtocol: URLProtocol, @unchecked Sendable {
             }
             do {
                 let (response, data) = try await handler(request)
+                if (300..<400).contains(response.statusCode), let target = response.value(forHTTPHeaderField: "Location"),
+                   let url = URL(string: target) {
+                    // Asks the session's delegate, as HTTP does. When it refuses, the 3xx is the answer.
+                    var next = request
+                    next.url = url
+                    client?.urlProtocol(protocolRef.value, wasRedirectedTo: next, redirectResponse: response)
+                }
                 client?.urlProtocol(protocolRef.value, didReceive: response, cacheStoragePolicy: .notAllowed)
                 if !data.isEmpty { client?.urlProtocol(protocolRef.value, didLoad: data) }
                 if response.value(forHTTPHeaderField: Self.keepOpenHeader) != nil { return }

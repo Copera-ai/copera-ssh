@@ -1,6 +1,6 @@
 # @termio/api
 
-Fastify API for Termio: accounts, devices, opaque key material, vaults,
+Fastify API for Copera SSH: accounts, devices, opaque key material, vaults,
 membership and end-to-end encrypted item sync. The server never sees
 plaintext vault data.
 

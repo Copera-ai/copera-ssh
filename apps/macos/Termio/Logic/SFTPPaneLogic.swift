@@ -223,10 +223,14 @@ struct SFTPConflictInfo: Equatable, Sendable {
     var existingSize: UInt64
     var sourceModified: Date?
     var existingModified: Date?
+    /// A file would replace a folder, or the like: a question of its own that no other answer covers.
+    var replacesOtherKind: Bool
+    var stoppingLosesExisting: Bool
 
     init(
         name: String, direction: TransferDirection, sourceIsDirectory: Bool = false, existingIsDirectory: Bool = false,
-        sourceSize: UInt64 = 0, existingSize: UInt64 = 0, sourceModified: Date? = nil, existingModified: Date? = nil
+        sourceSize: UInt64 = 0, existingSize: UInt64 = 0, sourceModified: Date? = nil, existingModified: Date? = nil,
+        replacesOtherKind: Bool = false, stoppingLosesExisting: Bool = false
     ) {
         self.name = name
         self.direction = direction
@@ -236,6 +240,8 @@ struct SFTPConflictInfo: Equatable, Sendable {
         self.existingSize = existingSize
         self.sourceModified = sourceModified
         self.existingModified = existingModified
+        self.replacesOtherKind = replacesOtherKind
+        self.stoppingLosesExisting = stoppingLosesExisting
     }
 
     init(_ conflict: TransferConflict) {
@@ -243,7 +249,8 @@ struct SFTPConflictInfo: Equatable, Sendable {
             name: conflict.name, direction: conflict.direction, sourceIsDirectory: conflict.sourceIsDirectory,
             existingIsDirectory: conflict.existingIsDirectory, sourceSize: conflict.sourceSize,
             existingSize: conflict.existingSize, sourceModified: conflict.sourceModified,
-            existingModified: conflict.existingModified
+            existingModified: conflict.existingModified, replacesOtherKind: conflict.replacesOtherKind,
+            stoppingLosesExisting: conflict.stoppingLosesExisting
         )
     }
 }
@@ -251,16 +258,34 @@ struct SFTPConflictInfo: Equatable, Sendable {
 /// Text and naming for the "already exists" prompt.
 enum SFTPConflictCopy {
     static func title(_ conflict: SFTPConflictInfo) -> String {
-        "\u{201C}\(conflict.name)\u{201D} already exists"
+        if conflict.replacesOtherKind, conflict.existingIsDirectory {
+            return "Replace the folder \u{201C}\(conflict.name)\u{201D}?"
+        }
+        return "\u{201C}\(conflict.name)\u{201D} already exists"
     }
 
     static func message(_ conflict: SFTPConflictInfo) -> String {
-        let place = conflict.direction == .upload ? "on the server" : "on this Mac"
-        if conflict.sourceIsDirectory, conflict.existingIsDirectory {
-            return "A folder with this name is already \(place). Overwrite merges the two folders."
+        let isRemote = conflict.direction == .upload || conflict.direction == .remoteCopy
+        let place = isRemote ? "on the server" : "on this Mac"
+        if conflict.replacesOtherKind {
+            guard conflict.existingIsDirectory else {
+                return "Something else with this name is already \(place). Replace deletes it and puts the "
+                    + (conflict.sourceIsDirectory ? "folder" : "file") + " in its place."
+            }
+            return "\u{201C}\(conflict.name)\u{201D} \(place) is a folder. Replace deletes the folder and everything in it, "
+                + "and puts a file in its place."
         }
-        let what = conflict.existingIsDirectory ? "A folder" : "A file"
-        return "\(what) with this name is already \(place). Overwrite replaces it."
+        let warning = conflict.stoppingLosesExisting ? " " + stoppingWarning(conflict) : ""
+        if conflict.sourceIsDirectory, conflict.existingIsDirectory {
+            return "A folder with this name is already \(place). Overwrite merges the two folders." + warning
+        }
+        return "A file with this name is already \(place). Overwrite replaces it." + warning
+    }
+
+    private static func stoppingWarning(_ conflict: SFTPConflictInfo) -> String {
+        conflict.existingIsDirectory
+            ? "Files are written over directly here: if the transfer stops, the file being replaced is lost."
+            : "It is written over directly here: if the transfer stops, the old file is lost."
     }
 
     /// One line per side: size and date.

@@ -51,6 +51,12 @@ actor TokenRefresher {
                 onSignedOut?()
                 throw APIClientError.notSignedIn
             }
+            // Signing out (or in again) meanwhile wins over the answer to an older pair.
+            // A store that cannot be read now says nothing: the old pair is dead, so keep the new one.
+            let stored: AuthTokens?
+            do { stored = try tokenStore.load() } catch { stored = current }
+            guard let latest = stored else { throw APIClientError.notSignedIn }
+            if latest.refreshToken != current.refreshToken { return latest }
             // Persist before use: if this throws, the rotated token is never sent anywhere.
             try tokenStore.save(grant.tokens)
             return grant.tokens

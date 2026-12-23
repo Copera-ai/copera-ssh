@@ -19,6 +19,7 @@ import TermioCore
 ///     sftp path                        edit the right pane's path as text
 ///     sftp hidden                      toggle hidden files in the right pane
 ///     sftp queue demo                  fake transfers plus a conflict prompt
+///     sftp queue folder                the question before a file replaces a folder
 ///     sftp queue collapse              collapse / expand the transfer panel
 ///     sftp upload <localpath>          real upload into the right pane's folder
 ///     sftp download <name>             real download of a right-pane entry into the left pane's folder
@@ -70,7 +71,12 @@ extension DebugChannelNSView {
         case "path": workspace.right.browser?.beginEditingPath()
         case "hidden": workspace.right.browser?.toggleHiddenFiles()
         case "queue":
-            if rest == "collapse" { workspace.transfers.isCollapsed.toggle() } else { workspace.transfers.startDemo() }
+            if rest == "collapse" {
+                workspace.transfers.isCollapsed.toggle()
+            } else if rest == "folder" {
+                let info = SFTPConflictInfo(name: "site", direction: .upload, existingIsDirectory: true, sourceSize: 18432, replacesOtherKind: true)
+                Task { _ = await workspace.transfers.ask(info, isDemo: true) }
+            } else { workspace.transfers.startDemo() }
         case "upload": workspace.upload(localPath: (rest as NSString).expandingTildeInPath)
         case "download": workspace.download(name: rest)
         case "close": workspace.close(side)

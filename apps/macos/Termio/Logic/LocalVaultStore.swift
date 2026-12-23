@@ -9,6 +9,8 @@ protocol LocalVaults: VaultRepository {
     func renameVault(_ vault: VaultID, to name: String) async throws
     func deleteVault(_ vault: VaultID) async throws
     func wipe() async throws
+    /// Another value every time an item changes; the same one after a relaunch.
+    func itemVersions(in vault: VaultID) async throws -> [ItemID: String]
 }
 
 extension LocalVaultRepository: LocalVaults {}

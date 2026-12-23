@@ -25,8 +25,7 @@ public struct RemoteFileSystem: FileBrowsing {
     }
 
     public func list(_ path: String) async throws -> [FileEntry] {
-        let names = try await client.listDirectory(path)
-        var entries = names.filter { $0.name != "." && $0.name != ".." }.map {
+        var entries = try await client.listUnmasked(path).map {
             Self.entry(name: $0.name, path: RemotePath.join(path, $0.name), attributes: $0.attributes)
         }
         // Symlinks: resolve target and whether it is a directory, concurrently (usually few).
@@ -54,7 +53,7 @@ public struct RemoteFileSystem: FileBrowsing {
     }
 
     public func entry(at path: String) async throws -> FileEntry {
-        var entry = Self.entry(name: RemotePath.lastComponent(path), path: path, attributes: try await client.lstat(path))
+        var entry = Self.entry(name: RemotePath.lastComponent(path), path: path, attributes: try await client.unmasked(client.lstat(path), at: path))
         if entry.kind == .symlink {
             entry.symlinkTarget = try? await client.readlink(path)
             entry.targetIsDirectory = (try? await client.stat(path))?.isDirectory ?? false
@@ -79,16 +78,37 @@ public struct RemoteFileSystem: FileBrowsing {
         try await client.chmod(path, mode: mode)
     }
 
+    /// Removes the folder itself first: that takes an empty one, and of a link that looks like a folder
+    /// only the link. Goes in only when the server says that something is inside, never after another
+    /// refusal: it could be about such a link, and what it leads to would be emptied.
     static func removeTree(_ path: String, kind: FileEntry.Kind, client: SFTPClient) async throws {
-        guard kind == .directory else {
-            try await client.remove(path)
-            return
+        guard kind == .directory else { return try await removeLeaf(path, isLink: kind == .symlink, client: client) }
+        do {
+            return try await client.rmdir(path)
+        } catch let error as SFTPError where error.meansNotEmpty {}
+        let name = RemotePath.lastComponent(path)
+        // Someone could have put a link in its place.
+        guard try await client.lstat(path).isDirectory else {
+            throw SFTPError.failure("\u{201C}\(name)\u{201D} changed while it was being deleted")
         }
-        for child in try await client.listDirectory(path) where child.name != "." && child.name != ".." {
+        if try await client.isJunction(path) {
+            throw SFTPError.failure("\u{201C}\(name)\u{201D} leads to another folder and could not be deleted")
+        }
+        for child in try await client.listEntries(path) {
             try Task.checkCancellation()
             try await removeTree(RemotePath.join(path, child.name), kind: child.attributes.kind, client: client)
         }
         try await client.rmdir(path)
+    }
+
+    private static func removeLeaf(_ path: String, isLink: Bool, client: SFTPClient) async throws {
+        do {
+            try await client.remove(path)
+        } catch let error as SFTPError where isLink && !error.isConnectionLoss {
+            // On Windows a link to a folder is removed like a folder. It is the link that goes.
+            guard try await client.isWindowsServer(path) else { throw error }
+            try await client.rmdir(path)
+        }
     }
 
     static func entry(name: String, path: String, attributes: SFTPAttributes) -> FileEntry {

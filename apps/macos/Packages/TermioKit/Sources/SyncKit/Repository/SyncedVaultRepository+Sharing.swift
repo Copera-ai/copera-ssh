@@ -8,12 +8,11 @@ extension SyncedVaultRepository {
 
     /// §6.3: a new shared vault owned by this user (✱).
     public func createSharedVault(name: String) async throws -> Vault {
-        let setup = try VaultSetup.create(owner: context.identityKey, ownerId: context.userId)
-        let info = try await api.createVault(
-            APICreateVaultRequest(id: setup.vaultId.string, name: name, kind: .shared, grant: Codec.apiGrant(setup.grant)),
-            proof: context.accountKey.ownerProof
-        )
-        try await refreshVaults()
+        let info = try await exclusively {
+            let info = try await createVault(name: name, kind: .shared)
+            try await refreshVaults()
+            return info
+        }
         guard let vault = Codec.vault(info) else { throw SyncError.malformedServerData("vault id") }
         return vault
     }
@@ -21,26 +20,31 @@ extension SyncedVaultRepository {
     /// Manager+.
     public func renameVault(_ vault: VaultID, to name: String) async throws {
         _ = try requireManager(vault)
-        _ = try await api.renameVault(id: vault.rawValue, name: name)
-        try await refreshVaults()
+        try await exclusively {
+            _ = try await api.renameVault(id: vault.rawValue, name: name)
+            try await refreshVaults()
+        }
     }
 
-    /// Owner only (✱): deletes the vault with its access, members, grants, pins and items.
+    /// Owner only (✱): deletes the vault with its access, members, grants and items.
+    /// Changes of this user that were not sent stay, to be copied.
     public func deleteVault(_ vault: VaultID) async throws {
         let runtime = try requireManager(vault)
         guard runtime.isOwner else { throw SyncError.notManager(vault) }
-        try await api.deleteVault(id: vault.rawValue, proof: context.accountKey.ownerProof)
-        try cache.deleteVault(vault.rawValue)
-        runtimes[vault] = nil
-        notifyChange(nil)
+        try await exclusively {
+            try await api.deleteVault(id: vault.rawValue, proof: context.accountKey.ownerProof)
+            try markRemoved(vault)
+        }
     }
 
     /// Owner only (✱, §9.5): `userId` must be an active member. This user stays as a manager.
     public func transferOwnership(of vault: VaultID, to userId: String) async throws {
         let runtime = try requireManager(vault)
         guard runtime.isOwner else { throw SyncError.notManager(vault) }
-        _ = try await api.transferOwnership(vaultId: vault.rawValue, to: userId, proof: context.accountKey.ownerProof)
-        try await refreshVaults()
+        try await exclusively {
+            _ = try await api.transferOwnership(vaultId: vault.rawValue, to: userId, proof: context.accountKey.ownerProof)
+            try await refreshVaults()
+        }
         notifyChange(vault)
     }
 
@@ -70,13 +74,7 @@ extension SyncedVaultRepository {
     /// Members (owner first) with the state of this user's pin about each (§7.5).
     public func members(of vault: VaultID) async throws -> [VaultMemberInfo] {
         guard let runtime = runtimes[vault], !runtime.removed else { throw VaultRepositoryError.vaultNotFound(vault) }
-        let members = try await api.members(vaultId: vault.rawValue)
-        return members.map { member in
-            VaultMemberInfo(
-                userId: member.userId, email: member.email, name: member.name, role: member.role, state: member.state,
-                sources: member.sources, keyStatus: keyStatus(of: member, vaultId: runtime.info.id)
-            )
-        }
+        return try await api.members(vaultId: vault.rawValue).map { try describe($0, vaultId: runtime.info.id) }
     }
 
     public func access(of vault: VaultID) async throws -> [APIAccessEntry] {
@@ -117,9 +115,10 @@ extension SyncedVaultRepository {
     /// Leaves a shared vault (also a pending one, declining it). `TEAM_MEMBER` (with `teamIds`)
     /// and `OWNER_CANNOT_LEAVE` come through as the server's ``APIError``.
     public func leave(_ vault: VaultID) async throws {
-        try await api.leaveVault(vaultId: vault.rawValue)
-        markRemoved(vault)
-        notifyChange(nil)
+        try await exclusively {
+            try await api.leaveVault(vaultId: vault.rawValue)
+            try markRemoved(vault)
+        }
     }
 
     /// Runs the sync rounds a sharing change needs (refresh, rotation, grants).
@@ -128,9 +127,18 @@ extension SyncedVaultRepository {
             await syncNow()
             return
         }
-        try await refreshVaults()
-        try await rotatePendingVaults()
-        try await grantPendingMembers()
+        try await exclusively {
+            try await refreshVaults()
+            try await rotatePendingVaults()
+            try await grantPendingMembers()
+        }
+    }
+
+    /// Work that waits for a running round, and that the next one waits for.
+    private func exclusively<T>(_ work: () async throws -> T) async throws -> T {
+        await acquireNetwork()
+        defer { releaseNetwork() }
+        return try await work()
     }
 
     // MARK: Directory
@@ -148,7 +156,23 @@ extension SyncedVaultRepository {
     public func verifications() async throws -> APIVerifications { try await api.verifications() }
 
     public func startVerification(with userId: String, in vault: VaultID) async throws -> APIVerification {
-        try await api.createVerification(vaultId: vault.rawValue, userId: userId)
+        let verification = try await api.createVerification(vaultId: vault.rawValue, userId: userId)
+        guard verification.vaultId == vault.rawValue, verification.initiatorId == context.userId.string, verification.responderId == userId else {
+            throw SyncError.malformedServerData("verification")
+        }
+        return verification
+    }
+
+    /// "Start over" after a verification failed: a new round of the same one, or a new one with the
+    /// same person when that is over.
+    public func startVerificationOver(_ failed: APIVerification) async throws -> APIVerification {
+        do {
+            return try await api.restartVerification(id: failed.id)
+        } catch let error as APIError where [.verificationState, .verificationExpired, .notFound].contains(error.code) {
+            guard let vault = VaultID(failed.vaultId) else { throw SyncError.malformedServerData("verification") }
+            let me = context.userId.string
+            return try await startVerification(with: failed.initiatorId == me ? failed.responderId : failed.initiatorId, in: vault)
+        }
     }
 
     /// One flow for both roles; the role follows from `verification.initiatorId`.

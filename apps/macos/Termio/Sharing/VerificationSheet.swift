@@ -104,7 +104,7 @@ struct VerificationSheet: View {
         case .failed:
             closeButton("Close", primary: false)
             Spacer()
-            Button("Start over") { run { mismatched = false; await account.verificationCodesDontMatch() } }
+            Button("Start over") { run { mismatched = false; await account.startVerificationOver() } }
                 .buttonStyle(AppButtonStyle(kind: .primary))
         case .completed, .ended:
             Spacer()

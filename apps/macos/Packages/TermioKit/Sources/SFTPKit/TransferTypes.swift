@@ -94,6 +94,18 @@ public enum TransferState: Sendable, Equatable {
     }
 }
 
+public struct RenamedItem: Sendable, Equatable {
+    /// Relative to the transferred folder, with the source's names.
+    public var path: String
+    /// Its name at the destination.
+    public var name: String
+
+    public init(path: String, name: String) {
+        self.path = path
+        self.name = name
+    }
+}
+
 /// A snapshot of one top-level transfer, streamed from `TransferQueue.updates()`.
 public struct TransferProgress: Sendable, Equatable, Identifiable {
     public let id: TransferID
@@ -116,6 +128,13 @@ public struct TransferProgress: Sendable, Equatable, Identifiable {
     public var estimatedTimeRemaining: TimeInterval?
     /// Symlinks found inside a directory transfer and not copied (paths relative to the item).
     public var skippedSymlinks: [String] = []
+    /// Devices, pipes and entries the server gives no type for, found inside a directory transfer and
+    /// not copied (paths relative to the item).
+    public var skippedOthers: [String] = []
+
+    /// Items inside a directory transfer that got another name, because the destination takes theirs for
+    /// that of another item.
+    public var renamed: [RenamedItem] = []
 
     public var skippedSymlinkCount: Int { skippedSymlinks.count }
 
@@ -123,7 +142,8 @@ public struct TransferProgress: Sendable, Equatable, Identifiable {
         id: TransferID, request: TransferRequest, name: String, destinationPath: String,
         state: TransferState = .queued, bytesDone: Int64 = 0, bytesTotal: Int64 = 0, filesDone: Int = 0,
         filesTotal: Int = 0, currentFile: String? = nil, bytesPerSecond: Double = 0,
-        estimatedTimeRemaining: TimeInterval? = nil, skippedSymlinks: [String] = []
+        estimatedTimeRemaining: TimeInterval? = nil, skippedSymlinks: [String] = [], skippedOthers: [String] = [],
+        renamed: [RenamedItem] = []
     ) {
         self.id = id
         self.request = request
@@ -138,6 +158,8 @@ public struct TransferProgress: Sendable, Equatable, Identifiable {
         self.bytesPerSecond = bytesPerSecond
         self.estimatedTimeRemaining = estimatedTimeRemaining
         self.skippedSymlinks = skippedSymlinks
+        self.skippedOthers = skippedOthers
+        self.renamed = renamed
     }
 
     public var fractionCompleted: Double {
@@ -157,11 +179,18 @@ public struct TransferConflict: Sendable, Equatable {
     public var existingSize: UInt64
     public var sourceModified: Date?
     public var existingModified: Date?
+    /// The two are of different kinds, such as a file and a folder: overwriting deletes what is there.
+    /// Never answered by an earlier "apply to all".
+    public var replacesOtherKind: Bool
+    /// After `.overwrite` this file, or files in this folder, are written over directly, so stopping the
+    /// transfer or losing the connection loses them. Tell the user before they choose.
+    public var stoppingLosesExisting: Bool
 
     public init(
         transferID: TransferID, direction: TransferDirection, name: String, destinationPath: String,
         sourceIsDirectory: Bool = false, existingIsDirectory: Bool = false, sourceSize: UInt64 = 0,
-        existingSize: UInt64 = 0, sourceModified: Date? = nil, existingModified: Date? = nil
+        existingSize: UInt64 = 0, sourceModified: Date? = nil, existingModified: Date? = nil,
+        replacesOtherKind: Bool = false, stoppingLosesExisting: Bool = false
     ) {
         self.transferID = transferID
         self.direction = direction
@@ -173,6 +202,8 @@ public struct TransferConflict: Sendable, Equatable {
         self.existingSize = existingSize
         self.sourceModified = sourceModified
         self.existingModified = existingModified
+        self.replacesOtherKind = replacesOtherKind
+        self.stoppingLosesExisting = stoppingLosesExisting
     }
 }
 
@@ -188,7 +219,8 @@ public enum ConflictResolution: String, Sendable, Equatable {
 
 public struct ConflictDecision: Sendable, Equatable {
     public var resolution: ConflictResolution
-    /// Use the same answer for every later conflict in this queue.
+    /// Use the same answer for every later conflict in this queue, except where a file would replace a
+    /// folder or the like (`TransferConflict.replacesOtherKind`): those are always asked.
     public var applyToAll: Bool
 
     public init(_ resolution: ConflictResolution, applyToAll: Bool = false) {
@@ -200,6 +232,7 @@ public struct ConflictDecision: Sendable, Equatable {
 public enum ConflictPolicy: Sendable, Equatable {
     /// Call the conflict handler (fails with `.destinationExists` when there is none).
     case ask
+    /// Answers for the user, except that nothing of another kind is replaced unasked.
     case always(ConflictResolution)
 }
 

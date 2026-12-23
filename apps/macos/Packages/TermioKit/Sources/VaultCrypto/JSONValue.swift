@@ -40,7 +40,8 @@ public indirect enum JSONValue: Sendable, Equatable {
     }
 }
 
-/// A JSON object with insertion-ordered keys. Duplicate keys are rejected when parsing.
+/// A JSON object with insertion-ordered keys. Duplicate keys are rejected when parsing. Keys are the
+/// same only when their code points are (RFC 8259 §8.3), unlike Swift strings.
 public struct JSONObject: Sendable, Equatable, Sequence {
     public private(set) var entries: [(key: String, value: JSONValue)] = []
 
@@ -56,9 +57,9 @@ public struct JSONObject: Sendable, Equatable, Sequence {
     /// Get: the stored value (including `.null`). Set: replaces in place, appends a new key at
     /// the end, or removes the key when `nil`.
     public subscript(key: String) -> JSONValue? {
-        get { entries.first { $0.key == key }?.value }
+        get { entries.first { Self.isSame($0.key, key) }?.value }
         set {
-            let index = entries.firstIndex { $0.key == key }
+            let index = entries.firstIndex { Self.isSame($0.key, key) }
             switch (index, newValue) {
             case let (index?, value?): entries[index].value = value
             case let (index?, nil): entries.remove(at: index)
@@ -79,8 +80,10 @@ public struct JSONObject: Sendable, Equatable, Sequence {
     }
 
     public static func == (lhs: JSONObject, rhs: JSONObject) -> Bool {
-        lhs.entries.count == rhs.entries.count && zip(lhs.entries, rhs.entries).allSatisfy { $0.key == $1.key && $0.value == $1.value }
+        lhs.entries.count == rhs.entries.count && zip(lhs.entries, rhs.entries).allSatisfy { isSame($0.key, $1.key) && $0.value == $1.value }
     }
+
+    private static func isSame(_ one: String, _ other: String) -> Bool { one.utf8.elementsEqual(other.utf8) }
 }
 
 // MARK: - Encoding

@@ -1,42 +1,8 @@
 import APIKit
 import Foundation
+import GRDB
 import TermioCore
 import VaultCrypto
-
-/// Per-vault runtime state. Plaintext (the snapshot) and vault keys live only here, in memory.
-struct VaultRuntime {
-    var info: APIVault
-    var cursor: Int
-    var localMaxKeyVersion: Int
-    var keys: [Int: VaultKey] = [:]
-    var snapshot: VaultSnapshot
-    var phase: VaultSyncStatus.Phase = .syncing
-    var lastSyncedAt: Date?
-    var removed: Bool
-    var position: Int
-
-    var id: VaultID { snapshot.vault.id }
-    var currentKey: VaultKey? { keys[localMaxKeyVersion] }
-    var isOwner: Bool { info.me.role == .owner }
-    /// An active owner or manager: may grant, rotate and change access.
-    var isActiveGranter: Bool { info.me.state == .active && info.me.role.isManagerOrAbove }
-
-    /// Not caught up with the server yet (waiting for a newer grant, or changes not pulled): the
-    /// cached envelopes, each accepted when received, stay visible.
-    var isCatchingUpWithNewerKey: Bool {
-        if case .waitingForKey = phase { return true }
-        return cursor < info.changeSeq
-    }
-
-    /// Writes are refused for viewers and while the key state is not trustworthy.
-    var isReadOnly: Bool {
-        if info.me.role == .viewer || removed { return true }
-        switch phase {
-        case .waitingForKey, .waitingForAccess, .granterKeyChanged, .keyRolledBack: return true
-        default: return currentKey == nil
-        }
-    }
-}
 
 /// `VaultRepository` over the encrypted cache and the sync engine (`docs/E2E.md` §6–§10):
 /// decrypts on load into in-memory models, seals every write into the outbox and pushes it
@@ -51,6 +17,9 @@ public actor SyncedVaultRepository: VaultRepository {
     private var notificationSubscribers: [UUID: AsyncStream<SyncNotification>.Continuation] = [:]
     /// Engine bookkeeping (see `SyncedVaultRepository+Engine.swift`).
     var engine = EngineState()
+    /// One round or sharing operation at a time, across its awaits. Edits do not wait for it.
+    private var networkIsBusy = false
+    private var networkQueue: [CheckedContinuation<Void, Never>] = []
 
     init(context: AccountContext, api: any TermioAPI, cache: SyncCache) {
         self.context = context
@@ -63,18 +32,34 @@ public actor SyncedVaultRepository: VaultRepository {
     /// Rebuilds every vault from the cache (works offline): opens the cached grants, decrypts
     /// items and replays the outbox on top.
     func loadFromCache() {
-        guard let records = try? cache.vaultRecords(includeRemoved: true) else { return }
+        guard let records = try? cache.vaultRecords() else { return }
         for record in records {
             guard let info = try? record.decodedInfo(), let vault = Codec.vault(info) else { continue }
+            let highest = (try? cache.read { try $0.highestKeyVersion(vaultId: record.id) }) ?? 0
             var runtime = VaultRuntime(
-                info: info, cursor: record.cursor, localMaxKeyVersion: record.localMaxKeyVersion,
+                info: info, cursor: record.cursor, localMaxKeyVersion: max(highest, record.localMaxKeyVersion),
                 snapshot: .empty(vault), removed: record.removed, position: record.position
             )
             openCachedGrants(&runtime)
-            runtime.phase = runtime.removed ? .error("removed") : (runtime.currentKey == nil ? runtime.phase : .offline)
             runtimes[vault.id] = runtime
             rebuildSnapshot(vault.id)
         }
+        linkQueuedMoves()
+    }
+
+    // MARK: Network turns
+
+    /// Waits for its turn; every call needs its ``releaseNetwork()``. Never call ``syncNow()`` in between.
+    func acquireNetwork() async {
+        guard networkIsBusy else {
+            networkIsBusy = true
+            return
+        }
+        await withCheckedContinuation { networkQueue.append($0) }
+    }
+
+    func releaseNetwork() {
+        if networkQueue.isEmpty { networkIsBusy = false } else { networkQueue.removeFirst().resume() }
     }
 
     // MARK: VaultRepository
@@ -108,19 +93,6 @@ public actor SyncedVaultRepository: VaultRepository {
 
     public func deleteTag(_ tag: String, in vault: VaultID) throws {
         try commit(VaultEdits.deletingTag(tag, in: snapshot(of: vault)))
-    }
-
-    /// §10: the destination is written (queued) first, then the source is tombstoned, so a
-    /// failure leaves a duplicate, never a loss. The outbox pushes in that order.
-    public func transfer(_ request: TransferRequest) throws -> [ItemID: ItemID] {
-        let source = try snapshot(of: request.source)
-        let target = try snapshot(of: request.destination)
-        guard let plan = try VaultEdits.transfer(request, source: source, target: target) else { return [:] }
-        try requireWritable(request.destination)
-        if request.mode == .move { try requireWritable(request.source) }
-        try commit(plan.target)
-        if let remaining = plan.source { try commit(remaining) }
-        return plan.idMap
     }
 
     public func changes() -> AsyncStream<VaultChange> {
@@ -163,10 +135,20 @@ public actor SyncedVaultRepository: VaultRepository {
 
     public func status(of vault: VaultID) -> VaultSyncStatus? {
         guard let runtime = runtimes[vault] else { return nil }
-        let pending = (try? cache.outbox(vaultId: vault.rawValue).count) ?? 0
+        let id = vault.rawValue
+        let counts = try? cache.read { db in
+            let unsent = try db.unsentCount(vaultId: id)
+            return (
+                unsent: unsent,
+                // Without access nothing goes out by itself.
+                refused: runtime.info.me.state == .pending ? unsent : try db.refusedCount(vaultId: id),
+                unreadable: runtime.oldestVisibleKeyVersion == nil ? 0 : try db.unreadableItems(vaultId: id).count
+            )
+        }
         return VaultSyncStatus(
-            phase: runtime.phase, pendingChanges: pending, readOnly: runtime.isReadOnly, lastSyncedAt: runtime.lastSyncedAt,
-            showsStaleItems: runtime.phase == .waitingForKey
+            phase: runtime.phase, pendingChanges: counts?.unsent ?? 0, readOnly: runtime.isReadOnly,
+            lastSyncedAt: runtime.lastSyncedAt, showsStaleItems: runtime.phase == .waitingForKey,
+            refusedChanges: counts?.refused ?? 0, unreadableItems: counts?.unreadable ?? 0
         )
     }
 
@@ -181,11 +163,10 @@ public actor SyncedVaultRepository: VaultRepository {
 
     func setPhase(_ vault: VaultID, _ phase: VaultSyncStatus.Phase) {
         guard runtimes[vault] != nil, runtimes[vault]?.phase != phase else { return }
-        let wasWaiting = runtimes[vault]?.phase == .waitingForKey
         runtimes[vault]?.phase = phase
         if phase == .synced { runtimes[vault]?.lastSyncedAt = Date() }
+        rebuildIfNeeded(vault)
         post(.statusChanged(vault))
-        if wasWaiting || phase == .waitingForKey { notifyChange(vault) }
     }
 
     // MARK: Writes
@@ -197,73 +178,109 @@ public actor SyncedVaultRepository: VaultRepository {
         if runtime.isReadOnly { throw SyncError.readOnly(vault) }
     }
 
-    /// Diffs the new snapshot against the current one and seals every changed item into the
-    /// outbox (deletes as tombstones). Then the tag list item follows `snapshot.tags`.
-    func commit(_ newSnapshot: VaultSnapshot) throws {
-        let vault = newSnapshot.vault.id
-        try requireWritable(vault)
-        guard let old = runtimes[vault]?.snapshot else { return }
-        var updated = newSnapshot
-        for write in VaultEdits.diff(old, updated) { try enqueue(vault: vault, itemId: write.id, document: write.document) }
-        for write in VaultEdits.reconcileTagList(&updated, previous: old) {
-            try enqueue(vault: vault, itemId: write.id, document: write.document)
+    func commit(_ newSnapshot: VaultSnapshot) throws { try commit([newSnapshot]) }
+
+    /// Seals every changed item into the outbox (deletes as tombstones, then the tag list item that
+    /// follows `snapshot.tags`), all or nothing, and only then shows the edit.
+    /// - Parameters:
+    ///   - edited: the edited vaults, in the order to push them.
+    ///   - guest: this item comes from outside the account and gives way to what others write.
+    ///   - before: stored with them, or not at all, and before them.
+    ///   - also: the same, after them. It returns the moves it ended.
+    func commit(
+        _ edited: [VaultSnapshot], guest: ItemID? = nil, before: ((Database) throws -> Void)? = nil, also: ((Database) throws -> Set<StoppedMove>)? = nil
+    ) throws {
+        for snapshot in edited { try requireWritable(snapshot.vault.id) }
+        var stored = edited
+        var merged: Set<VaultID> = []
+        var stopped: Set<StoppedMove> = []
+        try cache.write { db in
+            try before?(db)
+            for index in stored.indices {
+                guard let runtime = runtimes[stored[index].vault.id] else { continue }
+                let old = runtime.snapshot
+                let writes = VaultEdits.diff(old, stored[index]) + VaultEdits.reconcileTagList(&stored[index], previous: old)
+                for write in writes where try enqueue(write, in: runtime, yields: write.id == guest, db: db) { merged.insert(runtime.id) }
+            }
+            stopped = try also?(db) ?? []
         }
-        runtimes[vault]?.snapshot = updated
-        notifyChange(vault)
+        for snapshot in stored {
+            runtimes[snapshot.vault.id]?.snapshot = snapshot
+            if merged.contains(snapshot.vault.id) { rebuildSnapshot(snapshot.vault.id) }
+            notifyChange(snapshot.vault.id)
+            post(.statusChanged(snapshot.vault.id))
+        }
+        show(stopped)
         schedulePush()
     }
 
     /// Seals and queues one write. A delete of an item the server never saw just drops it.
-    func enqueue(vault: VaultID, itemId: ItemID, document: ItemCodec.Document?) throws {
-        guard let runtime = runtimes[vault], let key = runtime.currentKey else { throw SyncError.vaultKeyUnavailable(vault) }
-        let server = try cache.item(vaultId: vault.rawValue, itemId: itemId.string)
-        let existing = try cache.outboxEntry(vaultId: vault.rawValue, itemId: itemId.string)
-        if document == nil, server == nil || server?.deleted == true {
-            if let id = existing?.id { try cache.deleteOutbox(id: id) }
-            return
+    /// - Parameter replacesUnreadable: a person chose to replace a version this app cannot read.
+    ///   Without that choice the change is kept and shown (§8.4).
+    /// - Returns: true when what is stored may differ from what was written: the edit was merged with
+    ///   a newer version.
+    @discardableResult
+    func enqueue(
+        _ write: VaultEdits.Write, in runtime: VaultRuntime, replacesUnreadable: Bool = false, yields: Bool = false, db: Database
+    ) throws -> Bool {
+        let (vault, item) = (runtime.id.rawValue, write.id.string)
+        let server = try db.item(vaultId: vault, itemId: item)
+        let waiting = try db.outboxEntry(vaultId: vault, itemId: item)
+        if write.document == nil, server?.deleted ?? true, try db.sent(vaultId: vault, itemId: item).isEmpty {
+            if let waiting { try db.deleteOutbox(id: waiting.id) }
+            if try !db.isMovedAway(vaultId: vault, itemId: item) { try db.forgetMoved(to: vault, itemId: item) }
+            return false
         }
-        let cipher = try ItemCipher(vaultId: Codec.vaultObjectId(vault), vaultKey: key)
-        let blob = try document.map { try ItemCodec.seal($0, itemId: itemId, cipher: cipher) }
-        try cache.enqueue(
-            vaultId: vault.rawValue, itemId: itemId.string, baseRev: server?.rev ?? 0, keyVersion: key.keyVersion, blob: blob
+        if write.document != nil { try db.keepMoved(vaultId: vault, itemId: item) }
+        guard let key = runtime.currentKey else { throw SyncError.vaultKeyUnavailable(runtime.id) }
+        let isHeld = write.document != nil && server?.unreadable == true && !replacesUnreadable && waiting?.state != .pending
+        let cipher = try ItemCipher(vaultId: Codec.vaultObjectId(runtime.id), vaultKey: key)
+        let blob = try write.document.map { try ItemCodec.seal($0, itemId: write.id, cipher: cipher) }
+        let state: OutboxState = isHeld ? .unreadable : .pending
+        if let blob, var edited = waiting, edited.isBehind, server?.unreadable != true || isHeld {
+            // The edit is on content that lacks what others wrote since.
+            (edited.keyVersion, edited.blob, edited.deleted, edited.state) = (key.keyVersion, blob, false, state)
+            edited.edits += 1
+            try mergeAgain(edited, itemId: write.id, runtime: runtime, db: db)
+            return true
+        }
+        try db.enqueue(
+            vaultId: vault, itemId: item, baseRev: server?.rev ?? 0, keyVersion: key.keyVersion, blob: blob, state: state, yields: yields
         )
+        return false
     }
 
     // MARK: Snapshot building
 
-    /// Recomputes a vault's snapshot from the sealed cache: server envelopes, then the outbox.
+    /// Only when a change of phase, key or access shows or hides items.
+    func rebuildIfNeeded(_ vault: VaultID) {
+        guard let runtime = runtimes[vault], runtime.builtFor != runtime.oldestVisibleKeyVersion else { return }
+        rebuildSnapshot(vault)
+        notifyChange(vault)
+    }
+
+    /// Recomputes a vault's snapshot from the sealed cache: what the server has, then the outbox.
+    /// Every item was checked when it was received (§8.4).
     func rebuildSnapshot(_ vault: VaultID) {
         guard let runtime = runtimes[vault] else { return }
+        let oldest = runtime.oldestVisibleKeyVersion
         var documents: [ItemID: ItemCodec.Document] = [:]
-        // A pending member has no grant and is shown nothing ("Waiting for access").
-        if runtime.info.me.state != .pending, let objectId = try? Codec.vaultObjectId(vault) {
-            // Cached envelopes were checked when they were received (§8.4). While a newer key
-            // version is being caught up with (waiting for the grant, or the re-sealed items not
-            // pulled yet) they stay visible, read-only and marked stale; once caught up, any
-            // envelope older than the current version is stale and hidden.
-            let floor = runtime.isCatchingUpWithNewerKey ? 0 : max(runtime.info.keyVersion, runtime.localMaxKeyVersion)
-            for record in (try? cache.items(vaultId: vault.rawValue)) ?? [] where !record.deleted {
-                guard let itemId = ItemID(string: record.itemId), let blob = record.blob,
-                      record.keyVersion >= floor, record.keyVersion <= runtime.localMaxKeyVersion,
-                      let key = runtime.keys[record.keyVersion] else { continue }
-                let cipher = ItemCipher(vaultId: objectId, vaultKey: key)
-                if let document = try? ItemCodec.open(blob, itemId: itemId, keyVersion: record.keyVersion, cipher: cipher) {
-                    documents[itemId] = document
-                }
+        if let oldest {
+            for record in (try? cache.items(vaultId: vault.rawValue)) ?? []
+                where record.keyVersion >= oldest && record.keyVersion <= runtime.localMaxKeyVersion {
+                guard let itemId = ItemID(string: record.itemId) else { continue }
+                documents[itemId] = ItemCodec.open(record.readable, itemId: itemId, vaultId: vault, keys: runtime.keys)
             }
             for entry in (try? cache.outbox(vaultId: vault.rawValue)) ?? [] {
                 guard let itemId = ItemID(string: entry.itemId) else { continue }
-                guard let blob = entry.blob else {
+                if entry.blob == nil {
                     documents[itemId] = nil
-                    continue
-                }
-                guard let key = runtime.keys[entry.keyVersion] else { continue }
-                let cipher = ItemCipher(vaultId: objectId, vaultKey: key)
-                if let document = try? ItemCodec.open(blob, itemId: itemId, keyVersion: entry.keyVersion, cipher: cipher) {
+                } else if let document = ItemCodec.open(entry.version, itemId: itemId, vaultId: vault, keys: runtime.keys) {
                     documents[itemId] = document
                 }
             }
         }
+        runtimes[vault]?.builtFor = oldest
         runtimes[vault]?.snapshot = VaultEdits.makeSnapshot(vault: runtime.snapshot.vault, documents: documents)
     }
 }

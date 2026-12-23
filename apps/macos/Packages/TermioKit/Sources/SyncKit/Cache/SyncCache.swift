@@ -3,7 +3,8 @@ import Foundation
 import GRDB
 
 /// The encrypted local cache (`docs/E2E.md` §5.1): server metadata, sealed grants and pins,
-/// sealed item envelopes, cursors, `localMaxKeyVersion` and the outbox of sealed local writes.
+/// sealed item envelopes, cursors, `localMaxKeyVersion`, the outbox of sealed local writes and
+/// the changes kept from a vault this user lost.
 /// **No plaintext is ever written here.** Migrations are append-only: never edit a registered one.
 public final class SyncCache: Sendable {
     public let writer: any DatabaseWriter
@@ -58,10 +59,10 @@ public final class SyncCache: Sendable {
     }
 
     /// Sign-out (§5.5): empties every table. The caller deletes the files afterwards with
-    /// ``deleteFiles(at:)`` once the database is closed.
+    /// ``deleteFiles(in:fileName:)`` once the database is closed.
     public func wipe() throws {
         try writer.write { db in
-            for table in ["meta", "vaults", "grants", "items", "outbox", "pins"] {
+            for table in ["meta", "vaults", "keyVersions", "grants", "items", "outbox", "pins", "kept", "sent", "moves"] {
                 try db.execute(sql: "DELETE FROM \(table)")
             }
         }
@@ -138,97 +139,87 @@ public final class SyncCache: Sendable {
                 table.primaryKey(["vaultId", "subjectId"])
             }
         }
+        migrator.registerMigration("v3", migrate: migrateToV3)
         return migrator
     }
-}
 
-// MARK: Records
-
-/// What a sealed outbox entry is waiting for.
-enum OutboxState: String, Codable, Sendable {
-    case pending
-    /// The server answered `403 READ_ONLY`: kept, shown, never retried automatically.
-    case readOnly
-    /// The vault is gone (removed or left): "You no longer have access to <vault>".
-    case noAccess
-    /// Rejected for good (e.g. `413 LIMIT_EXCEEDED`).
-    case rejected
-}
-
-struct VaultRecord: Codable, Sendable, FetchableRecord, PersistableRecord {
-    static let databaseTableName = "vaults"
-    var id: String
-    var info: Data
-    var cursor: Int
-    var localMaxKeyVersion: Int
-    var removed: Bool
-    var position: Int
-
-    func decodedInfo() throws -> APIVault { try JSONDecoder().decode(APIVault.self, from: info) }
-}
-
-struct GrantRecord: Codable, Sendable, FetchableRecord, PersistableRecord {
-    static let databaseTableName = "grants"
-    var vaultId: String
-    var keyVersion: Int
-    var grant: Data
-}
-
-/// This user's sealed pin about a granter (`docs/E2E-vaults.md` §7.5), as the server returned
-/// it. It opens only under the label of `kind`.
-struct PinRecord: Codable, Sendable, Equatable, FetchableRecord, PersistableRecord {
-    static let databaseTableName = "pins"
-    var vaultId: String
-    var subjectId: String
-    var kind: String
-    var pin: Data
-}
-
-struct ItemRecord: Codable, Sendable, Equatable, FetchableRecord, PersistableRecord {
-    static let databaseTableName = "items"
-    var vaultId: String
-    var itemId: String
-    var rev: Int
-    var seq: Int
-    var keyVersion: Int
-    var blob: Data?
-    var deleted: Bool
-}
-
-struct OutboxRecord: Codable, Sendable, Equatable, FetchableRecord, MutablePersistableRecord {
-    static let databaseTableName = "outbox"
-    var id: Int64?
-    var vaultId: String
-    var itemId: String
-    var baseRev: Int
-    var keyVersion: Int
-    /// Sealed item (nil for a delete).
-    var blob: Data?
-    var deleted: Bool
-    /// Bumped on every local edit, so a push that raced an edit keeps the newer content.
-    var edits: Int
-    var state: OutboxState
-    var attempts: Int
-
-    mutating func didInsert(_ inserted: InsertionSuccess) { id = inserted.rowID }
-}
-
-/// The account bookkeeping kept for offline unlock: ids and the public/sealed key bundle.
-struct AccountMeta: Codable, Sendable, Equatable {
-    /// Copera workspace member id.
-    var userId: String
-    var deviceId: String
-    var email: String
-    var name: String
-    var workspaceId: String
-    var workspaceName: String
-    var bundle: APIKeyBundle
-
-    /// The member as last seen online (offline launch).
-    var session: APISession {
-        APISession(
-            userId: userId, workspaceId: workspaceId, workspaceName: workspaceName, name: name, email: email,
-            hasKeys: true, deviceId: deviceId
-        )
+    /// The highest key version and the pins outlive the vault (§6.4, §7.5); each grant keeps the pin
+    /// it opened with; unreadable items (§8.4), kept changes (§9.3), writes without an answer (§8.5)
+    /// and moves the server does not have whole (`docs/E2E.md` §10) are stored. Every vault is read once more from the start: rows already cached stay as
+    /// they are, and items that were left out because they do not open are found.
+    @Sendable private static func migrateToV3(_ db: Database) throws {
+        try db.create(table: "keyVersions") { table in
+            table.column("vaultId", .text).primaryKey()
+            table.column("highest", .integer).notNull()
+        }
+        try db.execute(sql: "INSERT INTO keyVersions (vaultId, highest) SELECT id, localMaxKeyVersion FROM vaults")
+        try db.execute(sql: "UPDATE vaults SET cursor = 0")
+        try db.alter(table: "grants") { table in
+            table.add(column: "pinKind", .text)
+            table.add(column: "pin", .blob)
+        }
+        try db.alter(table: "items") { table in
+            table.add(column: "unreadable", .boolean).notNull().defaults(to: false)
+            table.add(column: "readableKeyVersion", .integer)
+            table.add(column: "readableBlob", .blob)
+        }
+        try db.alter(table: "outbox") { table in
+            table.add(column: "isBehind", .boolean).notNull().defaults(to: false)
+            table.add(column: "behindKeyVersion", .integer)
+            table.add(column: "behindBlob", .blob)
+            table.add(column: "yields", .boolean).notNull().defaults(to: false)
+        }
+        try db.create(table: "kept") { table in
+            table.autoIncrementedPrimaryKey("id")
+            table.column("vaultId", .text).notNull()
+            table.column("itemId", .text).notNull()
+            table.column("keyVersion", .integer).notNull()
+            table.column("blob", .blob)
+            table.column("baseKeyVersion", .integer)
+            table.column("baseBlob", .blob)
+        }
+        // The last case has lost the version it was made on, and the server has a newer one: only a
+        // person can say which of the two stays.
+        let lost = """
+            state = 'noAccess' OR vaultId IN (SELECT id FROM vaults WHERE removed)
+                OR EXISTS (SELECT 1 FROM items WHERE items.vaultId = outbox.vaultId
+                    AND items.itemId = outbox.itemId AND items.rev > outbox.baseRev)
+            """
+        try db.execute(sql: """
+            INSERT INTO kept (vaultId, itemId, keyVersion, blob)
+            SELECT vaultId, itemId, keyVersion, blob FROM outbox WHERE \(lost) ORDER BY id
+            """)
+        try db.execute(sql: "DELETE FROM outbox WHERE \(lost)")
+        for (table, column) in [("grants", "vaultId"), ("vaults", "id")] {
+            try db.execute(sql: """
+                DELETE FROM \(table) WHERE \(column) IN (SELECT id FROM vaults WHERE removed)
+                    AND \(column) NOT IN (SELECT vaultId FROM kept)
+                """)
+        }
+        try db.execute(sql: "UPDATE outbox SET state = 'invalid' WHERE state = 'rejected'")
+        try db.create(table: "sent") { table in
+            table.column("vaultId", .text).notNull()
+            table.column("itemId", .text).notNull()
+            table.column("keyVersion", .integer).notNull()
+            table.column("blob", .blob).notNull()
+            table.uniqueKey(["vaultId", "itemId", "blob"])
+        }
+        try db.create(table: "moves") { table in
+            table.column("moveId", .integer).notNull().indexed()
+            table.column("vaultId", .text).notNull()
+            table.column("itemId", .text).notNull()
+            table.column("destinationVaultId", .text).notNull()
+            table.column("destinationItemId", .text).notNull()
+            table.column("isRemoved", .boolean).notNull()
+            table.column("keyVersion", .integer)
+            table.column("blob", .blob)
+            table.column("baseKeyVersion", .integer)
+            table.column("baseBlob", .blob)
+        }
+        try db.execute(sql: """
+            INSERT INTO meta (key, value) SELECT ?, x'01' WHERE EXISTS (SELECT 1 FROM outbox WHERE blob IS NULL)
+            """, arguments: [Database.unlinkedMovesKey])
+        try db.create(index: "movesOnSource", on: "moves", columns: ["vaultId", "itemId"])
+        try db.create(index: "movesOnDestination", on: "moves", columns: ["destinationVaultId", "destinationItemId"])
     }
 }

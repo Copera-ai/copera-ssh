@@ -107,7 +107,10 @@ extension SFTPClient {
         let packet = try await send(handleRequest(FXP.readdir, handle.bytes))
         if try isEOF(packet) { return nil }
         var reader = try expect(packet, FXP.name)
-        return try (0 ..< reader.u32()).map { _ in
+        let count = try reader.u32()
+        // Each name takes at least 12 bytes.
+        guard reader.remaining / 12 >= count else { throw SFTPError.badMessage("short NAME") }
+        return try (0 ..< count).map { _ in
             SFTPNameEntry(name: try reader.string(), longname: try reader.string(), attributes: try reader.attrs())
         }
     }
@@ -124,6 +127,24 @@ extension SFTPClient {
         }
         try await close(handle)
         return all
+    }
+
+    /// What a directory holds, without `.` and `..`. The server chooses the names: one that is not a
+    /// plain name could lead anywhere, so it is left out. Entries listed without a type are asked
+    /// about one by one, which most servers answer.
+    nonisolated func listEntries(_ path: String) async throws -> [SFTPNameEntry] {
+        var entries = try await listDirectory(path).filter { RemotePath.isPlainName($0.name) }
+        let unclear = entries.indices.filter { entries[$0].attributes.hasNoType }
+        let listed = entries
+        let answers = try await concurrently(unclear) { index in
+            do {
+                return try await self.lstat(RemotePath.join(path, listed[index].name))
+            } catch let error as SFTPError where !error.isConnectionLoss {
+                return listed[index].attributes // gone, or not for this user
+            }
+        }
+        for (index, attributes) in zip(unclear, answers) { entries[index].attributes = attributes }
+        return entries
     }
 
     public nonisolated func mkdir(_ path: String, mode: UInt32 = 0o755) async throws {

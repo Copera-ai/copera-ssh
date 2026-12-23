@@ -43,9 +43,21 @@ extension AccountModel {
             if let info = await repository.info(of: vault.id) { infos[vault.id] = info }
         }
         vaultInfo = infos
-        orphaned = await repository.orphanedChanges()
+        await refreshHeld()
         await refreshVerifications()
         await leaveVanishedVault()
+    }
+
+    /// What waits for a person: kept and refused changes, items that do not open, the recovery key.
+    func refreshHeld() async {
+        guard let repository else { return }
+        orphaned = await repository.orphanedChanges()
+        var found: [VaultID: [UnreadableItem]] = [:]
+        for (vault, status) in statuses where status.unreadableItems > 0 {
+            found[vault] = try? await repository.unreadableItems(of: vault)
+        }
+        unreadable = found
+        recoveryKeyNotice = await repository.recoveryKeyNotice()
     }
 
     /// Access to the open vault ended (removed, left, deleted): show the personal vault instead
@@ -58,7 +70,7 @@ extension AccountModel {
         let lost = store.snapshot.vault.name
         await store.switchVault(to: personal.id)
         await store.reload()
-        notice = "You no longer have access to \(lost)."
+        notice = .warning("You no longer have access to \(lost).")
     }
 
     func syncNow() async {
@@ -98,14 +110,20 @@ extension AccountModel {
         case .statusChanged:
             guard let repository else { return }
             statuses = await repository.statuses()
-            orphaned = await repository.orphanedChanges()
+            await refreshHeld()
             await leaveVanishedVault()
+            await moveLocalItems()
+        case let .moveStopped(source, destination):
+            notice = .warning(HeldCopy.moveStopped(from: vaultName(source), to: vaultName(destination)))
+            await refreshHeld()
+        case .recoveryKey:
+            await refreshHeld()
         case .signedOut:
             // The server ended this session (device removed, password changed). The tokens are
             // already gone; restoring without them moves the account to `.signedOut`, keeping
             // the keys so signing in again on this Mac needs no new approval.
             try? await session?.restore()
-            notice = "You were signed out. Sign in again to keep syncing."
+            notice = .warning("You were signed out. Sign in again to keep syncing.")
         }
     }
 
@@ -192,6 +210,14 @@ extension AccountModel {
         await refreshVaults()
     }
 
+    /// "Forget security key…" (docs/E2E-vaults.md §7.5), after its confirmation.
+    func forgetSecurityKey(of member: VaultMemberInfo, in vault: VaultID) async {
+        guard let repository else { return }
+        await perform { try await repository.forgetSecurityKey(of: member.userId, in: vault) }
+        await reloadSharing(of: vault)
+        await refreshVaults()
+    }
+
     /// Owner only (✱): the member becomes the owner, I stay a manager.
     func transferOwnership(of vault: VaultID, to member: VaultMemberInfo) async {
         guard let repository else { return }
@@ -240,19 +266,5 @@ extension AccountModel {
         let list = names.formatted(.list(type: .and))
         return "You have access through \(list). Leave \(names.count == 1 ? "that team" : "those teams") in Copera, "
             + "or ask an owner or manager to remove \(names.count == 1 ? "it" : "them") from this vault."
-    }
-
-    // MARK: Refused changes
-
-    func copyOrphanedChanges(of vault: VaultID, to destination: VaultID) async {
-        guard let repository else { return }
-        await perform { try await repository.copyOrphanedChanges(of: vault, to: destination) }
-        orphaned = await repository.orphanedChanges()
-    }
-
-    func discardOrphanedChanges(of vault: VaultID) async {
-        guard let repository else { return }
-        await perform { try await repository.discardOrphanedChanges(of: vault) }
-        orphaned = await repository.orphanedChanges()
     }
 }

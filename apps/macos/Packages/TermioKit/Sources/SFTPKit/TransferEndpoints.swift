@@ -29,6 +29,9 @@ struct TransferNode: Sendable, Equatable {
         )
     }
 
+    /// The server did not say what this is.
+    var hasNoType: Bool { mode & FileMode.typeMask == 0 }
+
     var modified: Date? { mtime.map { Date(timeIntervalSince1970: TimeInterval($0)) } }
 }
 
@@ -51,8 +54,7 @@ struct TransferEndpoints: Sendable {
     /// Children of a source directory (lstat: symlinks are not followed).
     func sourceChildren(_ path: String) async throws -> [(name: String, node: TransferNode)] {
         if case let .remote(client) = source {
-            return try await client.listDirectory(path)
-                .filter { $0.name != "." && $0.name != ".." }
+            return try await client.listUnmasked(path)
                 .map { ($0.name, TransferNode($0.attributes)) }
         }
         let names: [String]
@@ -70,14 +72,19 @@ struct TransferEndpoints: Sendable {
 
     func destinationNode(_ path: String) async throws -> TransferNode? {
         switch destination {
-        case let .remote(client): try await client.lstatIfExists(path).map(TransferNode.init)
+        case let .remote(client):
+            if let found = try await client.lstatIfExists(path) { TransferNode(try await client.unmasked(found, at: path)) } else { nil }
         case .local: try Self.localStat(path, follow: false)
         }
     }
 
-    /// Creates a directory; an existing directory is fine (merge).
+    /// Creates a directory; an existing directory is fine (merge). A link to one is not: following it
+    /// would write outside the folder the user chose.
     func makeDestinationDirectory(_ path: String, mode: UInt32) async throws {
-        if try await destinationNode(path)?.kind == .directory { return }
+        if let existing = try await destinationNode(path) {
+            guard existing.kind == .directory else { throw SFTPError.destinationExists(path) }
+            return
+        }
         switch destination {
         case let .remote(client):
             try await client.mkdir(path, mode: mode & 0o7777)
@@ -107,23 +114,23 @@ struct TransferEndpoints: Sendable {
         }
     }
 
-    func copyFile(
-        from sourcePath: String, to destinationPath: String, node: TransferNode, tuning: SFTPTransferTuning,
-        progress: @escaping @Sendable (Int64) -> Void
+    func copyFile( // swiftlint:disable:this function_parameter_count
+        from sourcePath: String, to destinationPath: String, isNew: Bool, node: TransferNode, tuning: SFTPTransferTuning,
+        onOpen: @escaping @Sendable () -> Void, progress: @escaping @Sendable (Int64) -> Void
     ) async throws {
         let mode = node.mode & 0o777 == 0 ? 0o644 : node.mode & 0o777
         switch (source, destination) {
         case let (.remote(client), .local):
-            try await client.download(sourcePath, to: destinationPath, tuning: tuning, progress: progress)
+            try await client.download(sourcePath, to: destinationPath, isNew: isNew, tuning: tuning, onOpen: onOpen, progress: progress)
         case let (.local, .remote(client)):
-            try await client.upload(sourcePath, to: destinationPath, mode: mode, tuning: tuning, progress: progress)
+            try await client.upload(sourcePath, to: destinationPath, mode: mode, isNew: isNew, tuning: tuning, onOpen: onOpen, progress: progress)
         case let (.remote(from), .remote(to)):
             try await SFTPClient.copy(
                 RemoteFile(client: from, path: sourcePath), to: RemoteFile(client: to, path: destinationPath),
-                mode: mode, tuning: tuning, progress: progress
+                mode: mode, isNew: isNew, tuning: tuning, onOpen: onOpen, progress: progress
             )
         case (.local, .local):
-            try await LocalCopy.copy(from: sourcePath, to: destinationPath, mode: mode, progress: progress)
+            try await LocalCopy.copy(from: sourcePath, to: destinationPath, mode: mode, isNew: isNew, onOpen: onOpen, progress: progress)
         }
     }
 

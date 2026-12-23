@@ -13,10 +13,10 @@ export interface Brand {
 }
 
 export const brand: Brand = {
-  name: "Termio",
-  slug: "termio",
-  bundleId: "dev.christiancuri.Termio",
-  urlScheme: "termio",
-  repo: "christiancuri/termio",
-  supportUrl: "https://github.com/christiancuri/termio",
+  name: "Copera SSH",
+  slug: "copera-ssh",
+  bundleId: "ai.copera.ssh",
+  urlScheme: "copera-ssh",
+  repo: "Copera-ai/copera-ssh",
+  supportUrl: "https://github.com/Copera-ai/copera-ssh",
 };

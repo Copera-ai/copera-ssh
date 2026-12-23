@@ -130,6 +130,17 @@ actor FakeServer {
     /// `vaultId/userId` → the grant shown instead of the member's real one (simulates a member
     /// record that has not caught up with a rotation yet).
     var withheldGrants: [String: APIVaultGrant] = [:]
+    /// Every item write is refused with this error while set.
+    var writeRefusal: APIError?
+    /// Only the writes to this vault (nil: to all), after so many that are accepted.
+    var refusedVault: String?
+    var acceptedBeforeRefusal = 0
+    /// Every new recovery wrap is refused with this error while set.
+    var recoveryRefusal: APIError?
+    /// The answer to a write carries another blob than the one stored.
+    var echoesJunk = false
+    /// Vaults whose rotations the server refuses.
+    var refusedRotations: [String: APIError] = [:]
     var counter = 0
     nonisolated let hub = EventHub()
 
@@ -363,6 +374,7 @@ actor FakeServer {
 
     func putRecoveryWrap(_ caller: Caller, _ wrap: String, proof: Data) throws {
         try requireProof(caller, proof)
+        if let recoveryRefusal { throw recoveryRefusal }
         users[caller.userId]?.bundle?.recoveryWrap = wrap
     }
 

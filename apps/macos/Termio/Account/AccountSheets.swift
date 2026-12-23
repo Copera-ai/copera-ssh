@@ -68,7 +68,11 @@ struct AccountNoticeToast: ViewModifier {
         content
             .overlay(alignment: .bottom) {
                 if let notice = account.notice {
-                    Label(notice, systemImage: "checkmark.circle.fill")
+                    Label {
+                        Text(notice.text)
+                    } icon: {
+                        Image(systemName: notice.symbol).foregroundStyle(notice.isWarning ? Palette.warning : Palette.textPrimary)
+                    }
                         .font(Typo.bodyMedium)
                         .foregroundStyle(Palette.textPrimary)
                         .padding(.horizontal, 16)

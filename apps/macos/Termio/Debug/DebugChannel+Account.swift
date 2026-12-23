@@ -129,16 +129,16 @@ extension DebugChannelNSView {
     private func dump(_ account: AccountModel, to path: String) {
         var lines: [String] = [
             "mode=\(account.mode.rawValue) state=\(account.state.map { "\($0)" } ?? "nil") gate=\(account.gate.map { "\($0)" } ?? "app")",
-            "user=\(account.user?.email ?? "-") error=\(account.error ?? "-") notice=\(account.notice ?? "-")",
+            "user=\(account.user?.email ?? "-") error=\(account.error ?? "-") notice=\(account.notice?.text ?? "-")",
             "recovery=\(account.recovery?.recoveryKey ?? "-") groups=\(account.recovery?.groupsToConfirm ?? [])",
-            "rotatedRecovery=\(account.rotatedRecoveryKey ?? "-")",
+            "rotatedRecovery=\(account.rotatedRecoveryKey?.recoveryKey ?? "-")",
             "pairingRequest=\(account.pairingRequest.map { "\($0)" } ?? "-") approval=\(account.pairingApproval.map { "\($0)" } ?? "-")",
             "verification=\(account.verification.map { "\($0.role)/\($0.state)/\($0.otherName)" } ?? "-")",
             "incoming=\(account.verifications.incoming.map { "\($0.initiatorName)@\($0.vaultName):\($0.status.rawValue)" }) "
                 + "outgoing=\(account.verifications.outgoing.map { "\($0.responderName)@\($0.vaultName):\($0.status.rawValue)" })",
             "directory=\(account.directory.people.map(\.email)) teams=\(account.directory.teams.map(\.name))",
             "devices=\(account.devices.map { "\($0.name)\($0.current ? "*" : "")" })",
-            "orphaned=\(account.orphaned.map { "\($0.vault.name):\($0.items.count)" })",
+            "orphaned=\(account.orphaned.map { "\($0.vault.name):\($0.changes.count)" })",
         ]
         if let store = account.store {
             let hosts = store.snapshot.hosts.values.map(\.displayName).sorted()

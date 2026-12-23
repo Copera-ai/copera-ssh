@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// Sharing modals over the app: vault name (new shared, new local, rename), members, add people or teams, refused
-/// changes, and the security-code verification (on top). They step aside while a `ConfirmModal` asks a question.
+/// changes, items that do not open, and the security-code verification (on top). They step aside while a `ConfirmModal` asks a question.
 struct SharingSheets: ViewModifier {
     let account: AccountModel?
     @Environment(AppModel.self) private var model
@@ -31,6 +31,7 @@ struct SharingSheets: ViewModifier {
         case let .members(vault): MembersSheet(account: account, vault: vault)
         case let .addAccess(vault): AccessPickerSheet(account: account, vault: vault)
         case let .orphaned(vault): OrphanedChangesSheet(account: account, vault: vault)
+        case let .unreadable(vault): UnreadableItemsSheet(account: account, vault: vault)
         }
     }
 }

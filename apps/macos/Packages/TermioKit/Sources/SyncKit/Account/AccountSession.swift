@@ -18,6 +18,10 @@ public enum AccountState: Sendable, Equatable {
     /// "Sign in with Copera". Keys and cache may still be on this Mac (the grant died or was
     /// revoked): signing in again as the same member resumes without pairing.
     case signedOut
+    /// Someone else signed in, and the member before them left changes the server does not have:
+    /// ``AccountSession/pendingSwitch``. Nothing of theirs was touched. Show its message with
+    /// "Continue" (``AccountSession/continueSwitch()``) and "Cancel" (``AccountSession/cancelSwitch()``).
+    case needsSwitchConfirmation
     /// First device of the account: run ``AccountSession/beginAccountSetup()``.
     case needsKeySetup
     /// The account has keys but this device has none: pair with another device
@@ -73,6 +77,8 @@ public actor AccountSession {
     public private(set) var state: AccountState = .signedOut
     /// The signed-in member (from `GET /session`, or the cache when launched offline).
     public private(set) var user: APISession?
+    /// In ``AccountState/needsSwitchConfirmation``.
+    public private(set) var pendingSwitch: AccountSwitch?
     /// This grant's member and device, once known.
     private(set) var binding: DeviceBinding?
     /// Running while `state == .ready`.
@@ -109,12 +115,13 @@ public actor AccountSession {
 
     /// Unlock on launch (§4.5, §5.1): tokens → MK from the keychain (verified against the cached
     /// bundle) → identity key → repository, offline when the keychain and the cache hold
-    /// everything. Otherwise the online path of ``signIn(openURL:)`` without the browser.
+    /// everything and the sign-in is known to be the cached member's. Otherwise the online path of ``signIn(openURL:)`` without the browser.
     public func restore() async throws {
         guard api.isSignedIn else { return setState(.signedOut) }
         if let stored = try keyStore.loadAccountKey() {
-            let cache = try openCache(userId: stored.userId.string)
-            if let meta = try cache.accountMeta(), meta.deviceId == stored.deviceId.string {
+            let cache = try openCache()
+            if try !cache.isSignInUnchecked(), let meta = try cache.accountMeta(), meta.userId == stored.userId.string,
+               meta.deviceId == stored.deviceId.string {
                 let identity: IdentityKey
                 do {
                     identity = try stored.accountKey.verify(bundle: Codec.bundle(meta.bundle), userId: stored.userId)
@@ -142,6 +149,7 @@ public actor AccountSession {
     /// The member and workspace are chosen on Copera's consent page.
     public func signIn(openURL: @escaping @Sendable (URL) async -> Bool) async throws {
         guard state == .signedOut else { throw SyncError.invalidState("already signed in") }
+        try openCache().setSignInUnchecked(true)
         try await api.signIn(openURL: openURL)
         try await establish()
     }
@@ -149,22 +157,59 @@ public actor AccountSession {
     /// DEBUG / automation: like ``signIn(openURL:)`` with tokens minted elsewhere.
     public func signIn(accessToken: String, refreshToken: String) async throws {
         guard state == .signedOut else { throw SyncError.invalidState("already signed in") }
+        try openCache().setSignInUnchecked(true)
         try api.adoptTokens(accessToken: accessToken, refreshToken: refreshToken)
         try await establish()
     }
 
-    /// Who the grant belongs to, then bind it to this Mac's device. A different member than the
-    /// last one wipes the keys and the cache; the same member keeps them (and its device id, so
-    /// the server re-binds the device that already holds a key grant).
-    private func establish() async throws {
+    /// "Continue": deletes the keys and the cache of the member before, unsynced changes included,
+    /// and goes on signing in. Without a connection nothing is deleted, and the question stays.
+    public func continueSwitch() async throws {
+        guard state == .needsSwitchConfirmation, let pendingSwitch else { throw SyncError.invalidState("nothing to confirm") }
+        do {
+            try await establish(confirmed: pendingSwitch)
+        } catch {
+            // They are gone. What failed came after, and signing in again goes on from there.
+            if self.pendingSwitch == nil, state == .needsSwitchConfirmation { setState(.signedOut) }
+            throw error
+        }
+    }
+
+    /// "Cancel": ends the new sign-in. The keys, the cache and the changes of the member before
+    /// stay, and they go on when they sign in again.
+    public func cancelSwitch() async throws {
+        guard state == .needsSwitchConfirmation else { throw SyncError.invalidState("nothing to cancel") }
+        await api.signOut()
+        pendingSwitch = nil
+        setState(.signedOut)
+    }
+
+    /// Who the grant belongs to, then bind it to this Mac's device. The keys and the cache of
+    /// another member are deleted, after a question when that loses changes; the same member keeps
+    /// them (and its device id, so the server re-binds the device that already holds a key grant).
+    /// - Parameter confirmed: what the user agreed to delete.
+    private func establish(confirmed: AccountSwitch? = nil) async throws {
         let session = try await currentSession()
         let userId = try Codec.objectId(session.userId)
+        let cache = try openCache()
         var stored = try keyStore.loadAccountKey()
-        if let previous = stored, previous.userId != userId {
+        let account = try cache.accountMeta()
+        if let owner = account?.userId ?? stored?.userId.string, owner != session.userId {
+            let change = try AccountSwitch(
+                email: account?.email, workspaceName: account?.workspaceName, unsyncedChanges: cache.unsentCount()
+            )
+            if change.unsyncedChanges > 0, change != confirmed {
+                pendingSwitch = change
+                return setState(.needsSwitchConfirmation)
+            }
+            try keyStore.deleteAll()
+            try cache.wipe()
+            stored = nil
+            pendingSwitch = nil
+        } else if let other = stored, other.userId != userId {
             try keyStore.deleteAll()
             stored = nil
         }
-        let cache = try openCache(userId: session.userId)
         let deviceId: ObjectId
         if let bound = session.deviceId {
             deviceId = try Codec.objectId(bound)
@@ -176,6 +221,7 @@ public actor AccountSession {
             ))
             deviceId = try Codec.objectId(device.id)
         }
+        try cache.setSignInUnchecked(false)
         var bound = session
         bound.deviceId = deviceId.string
         user = bound
@@ -241,7 +287,7 @@ public actor AccountSession {
         unlocked.hasKeys = true
         unlocked.deviceId = deviceId.string
         self.user = unlocked
-        try await becomeReady(context, meta: meta, cache: openCache(userId: user.userId))
+        try await becomeReady(context, meta: meta, cache: openCache())
     }
 
     private func becomeReady(_ context: AccountContext, meta: AccountMeta, cache: SyncCache) async throws {
@@ -254,11 +300,9 @@ public actor AccountSession {
         await repository.start()
     }
 
-    /// One cache per member: a cache left by another member is wiped first (the only case that
-    /// wipes it on sign-in).
-    private func openCache(userId: String) throws -> SyncCache {
+    /// It holds one member at a time: ``establish(confirmed:)`` empties what another one left.
+    private func openCache() throws -> SyncCache {
         let opened = try cache ?? options.cacheDirectory.map { try SyncCache(directory: $0) } ?? SyncCache()
-        if let meta = try opened.accountMeta(), meta.userId != userId { try opened.wipe() }
         cache = opened
         return opened
     }
@@ -279,7 +323,7 @@ public actor AccountSession {
     /// Step 4 check, then 5–6: uploads the bundle (✱), stores the keys and creates the personal
     /// vault. `confirmedGroups` maps each requested group index to what the user typed.
     public func completeAccountSetup(confirmedGroups: [Int: String]) async throws {
-        guard let pending = pendingSetup, let binding else { throw SyncError.invalidState("no setup in progress") }
+        guard let pending = pendingSetup, let binding, var user else { throw SyncError.invalidState("no setup in progress") }
         let expected = pending.setup.recoveryKey.encoded.split(separator: "-").map(String.init)
         for index in pending.groups {
             let typed = (confirmedGroups[index] ?? "").uppercased().trimmingCharacters(in: .whitespaces)
@@ -295,10 +339,21 @@ public actor AccountSession {
             devicePublicKey: upload.devicePublicKey.base64URLString,
             deviceGrant: Codec.apiDeviceGrant(upload.deviceGrant)
         )
+        // Kept before the upload: if the answer is lost, the grant on the server still opens with it.
         try keyStore.saveDeviceKey(pending.deviceKey)
-        let bundle = try await api.putKeyBundle(body, proof: setup.accountKey.ownerProof)
+        let bundle: APIKeyBundle
+        do {
+            bundle = try await api.putKeyBundle(body, proof: setup.accountKey.ownerProof)
+        } catch let error as APIError where error.code == .keysExist {
+            // Another device was faster, or this is a second try after a lost answer. The device
+            // key tells which.
+            user.hasKeys = true
+            try await resolveKeys(for: user, deviceId: binding.deviceId)
+            pendingSetup = nil
+            if state == .ready { return }
+            throw error
+        }
         pendingSetup = nil
-        let user = try await currentSession()
         // The repository creates the personal vault on its first sync (§4.3 step 6), so a
         // setup interrupted here still ends with one.
         try await finishUnlock(accountKey: setup.accountKey, user: user, deviceId: binding.deviceId, bundle: bundle)
@@ -331,17 +386,13 @@ public actor AccountSession {
         try await finishUnlock(accountKey: result.accountKey, user: user, deviceId: deviceId, bundle: bundle)
     }
 
-    /// `PUT /keys/recovery` ✱: returns the new recovery key to show once. The old key stops working.
-    public func rotateRecoveryKey() async throws -> String {
-        guard let context else { throw SyncError.locked }
-        let rotated = try RecoveryPath.rotate(accountKey: context.accountKey, userId: context.userId)
-        try await api.putRecoveryWrap(rotated.recoveryWrap.base64URLString, proof: context.accountKey.ownerProof)
-        if let meta = try cache?.accountMeta() {
-            var updated = meta
-            updated.bundle.recoveryWrap = rotated.recoveryWrap.base64URLString
-            try cache?.saveAccountMeta(updated)
-        }
-        return rotated.recoveryKey.encoded
+    /// A new recovery key, to show once; the old one stops working. When no answer came it is
+    /// returned not confirmed: say "We could not confirm the change. Keep both your previous
+    /// recovery key and this one until this app confirms which one works.", and later
+    /// ``SyncedVaultRepository/recoveryKeyNotice()`` says which key works.
+    public func rotateRecoveryKey() async throws -> RecoveryKeyChange {
+        guard let repository else { throw SyncError.locked }
+        return try await repository.rotateRecoveryKey()
     }
 
     /// The device key a not-yet-approved device pairs or recovers with (created once, kept in
@@ -370,7 +421,7 @@ public actor AccountSession {
     // MARK: Sign out (§5.5)
 
     /// Number of local changes the server has not accepted (warn before signing out).
-    public func unsyncedChangeCount() -> Int { (try? cache?.outboxCount()) ?? 0 }
+    public func unsyncedChangeCount() -> Int { (try? cache?.unsentCount()) ?? 0 }
 
     /// Unbinds the server device and revokes the grant (best effort), deletes MK and the device
     /// key, clears memory and deletes the cache. Throws ``SyncError/unsyncedChanges(_:)`` when
@@ -389,6 +440,7 @@ public actor AccountSession {
         user = nil
         binding = nil
         pendingSetup = nil
+        pendingSwitch = nil
         setState(.signedOut)
     }
 
@@ -401,6 +453,7 @@ public actor AccountSession {
         context = nil
         binding = nil
         pendingSetup = nil
+        pendingSwitch = nil
         setState(.signedOut)
     }
 }

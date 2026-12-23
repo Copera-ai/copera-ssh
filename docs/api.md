@@ -217,9 +217,9 @@ The first call after sign-in. The app wipes its local cache only when
 ```jsonc
 // RegisterDevice
 { "name": "MacBook Pro",       // 1–100 chars
-  "platform": "macos",         // only value in v1
+  "platform": "macos",         // "macos" | "windows"
   "appVersion": "1.0.0",       // optional, ≤ 32 chars
-  "deviceId": "oid" }          // optional: the device id this Mac kept from an earlier sign-in
+  "deviceId": "oid" }          // optional: the device id this computer kept from an earlier sign-in
 // Device
 { "id": "oid", "name": "…", "platform": "macos", "appVersion": "…|null",
   "lastSeenAt": "…", "createdAt": "…",

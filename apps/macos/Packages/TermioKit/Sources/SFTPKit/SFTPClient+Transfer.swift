@@ -36,31 +36,55 @@ extension SFTPClient {
 
     /// Pipelined download into `localPath` (created or truncated, mode 0644). Keeps `window` READs in
     /// flight, writes each reply at its offset with pwrite (replies may arrive in any order) and
-    /// re-requests the tail of short reads. `progress` receives the running byte total.
+    /// re-requests the tail of short reads. `progress` receives the running byte total. `onOpen` runs
+    /// once the destination is open, and so emptied. `isNew`: fails when there is something by then. Fewer bytes than the server announced are a failure.
     @discardableResult
     public nonisolated func download(
-        _ remotePath: String, to localPath: String, tuning: SFTPTransferTuning = .automatic,
-        progress: (@Sendable (Int64) -> Void)? = nil
+        _ remotePath: String, to localPath: String, isNew: Bool = false, tuning: SFTPTransferTuning = .automatic,
+        onOpen: (@Sendable () -> Void)? = nil, progress: (@Sendable (Int64) -> Void)? = nil
     ) async throws -> Int64 {
         let (window, chunk) = await plan(tuning, limit: limits?.maxRead)
         let handle = try await open(remotePath, flags: .read)
-        let fd = Darwin.open(localPath, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0o644)
+        let fd = Darwin.open(localPath, O_WRONLY | O_CREAT | (isNew ? O_EXCL : O_TRUNC) | O_CLOEXEC, 0o644)
         guard fd >= 0 else {
             let code = errno
             await closeQuietly(handle)
+            if isNew, code == EEXIST { throw SFTPError.destinationExists(localPath) }
             throw SFTPError.localError("open \(localPath)", code)
         }
         defer { Darwin.close(fd) }
+        onOpen?()
         do {
-            let size = try await fstat(handle).size ?? UInt64.max // unknown size: read until EOF
-            let pipeline = Pipeline(handle: handle, fd: fd, size: size, window: window, chunk: chunk)
+            let size = try await fstat(handle).size
+            let pipeline = Pipeline(handle: handle, fd: fd, size: Self.readLimit(size), window: window, chunk: chunk)
             let total = try await pipelinedRead(pipeline, progress: progress)
+            try Self.checkComplete(total, of: size, path: remotePath)
             try await close(handle)
             return total
         } catch {
             await closeQuietly(handle)
             throw error
         }
+    }
+
+    /// How far to read: to the end when the size is unknown, or 0 as system files often claim.
+    static func readLimit(_ size: UInt64?) -> UInt64 {
+        guard let size, size > 0 else { return .max }
+        return size
+    }
+
+    /// In Linux's `/sys` every file says 4096 bytes and holds a few.
+    static func checkComplete(_ total: Int64, of size: UInt64?, path: String) throws {
+        guard let size, UInt64(total) < size, !path.hasPrefix("/sys/") else { return }
+        let name = RemotePath.lastComponent(path)
+        throw SFTPError.failure("The server sent only \(total) of the \(size) bytes of \(name)")
+    }
+
+    /// Compares what the server stored with what it was sent. Only plain files have a size that tells.
+    nonisolated func checkStored(_ total: Int64, in handle: SFTPHandle, name: String) async throws {
+        let attributes = try await fstat(handle)
+        guard attributes.kind == .file, let stored = attributes.size, stored != UInt64(total) else { return }
+        throw SFTPError.failure("The server stored \(stored) of the \(total) bytes of \(name)")
     }
 
     /// One pipelined copy: the remote handle, the local descriptor and the plan.
@@ -125,11 +149,11 @@ extension SFTPClient {
 
     /// Pipelined upload from `localPath` (remote file created or truncated with `mode`). Each child
     /// preads its chunk straight into the WRITE packet buffer. `fsync@openssh.com` runs at the end
-    /// when `sync` is true and the server offers it.
+    /// when `sync` is true and the server offers it. `isNew` and `onOpen` as for a download.
     @discardableResult
     public nonisolated func upload(
-        _ localPath: String, to remotePath: String, mode: UInt32 = 0o644, sync: Bool = true,
-        tuning: SFTPTransferTuning = .automatic, progress: (@Sendable (Int64) -> Void)? = nil
+        _ localPath: String, to remotePath: String, mode: UInt32 = 0o644, isNew: Bool = false, sync: Bool = true,
+        tuning: SFTPTransferTuning = .automatic, onOpen: (@Sendable () -> Void)? = nil, progress: (@Sendable (Int64) -> Void)? = nil
     ) async throws -> Int64 {
         let (window, chunk) = await plan(tuning, limit: limits?.maxWrite)
         let fd = Darwin.open(localPath, O_RDONLY | O_CLOEXEC)
@@ -138,15 +162,31 @@ extension SFTPClient {
         var info = Darwin.stat()
         guard Darwin.fstat(fd, &info) == 0 else { throw SFTPError.localError("stat \(localPath)") }
         let size = UInt64(info.st_size)
-        let handle = try await open(remotePath, flags: [.write, .create, .truncate], attributes: SFTPAttributes(permissions: mode))
+        let handle = try await openForWriting(remotePath, mode: mode, isNew: isNew)
+        onOpen?()
         do {
             let pipeline = Pipeline(handle: handle, fd: fd, size: size, window: window, chunk: chunk)
             let total = try await pipelinedWrite(pipeline, progress: progress)
             if sync { try await fsync(handle) }
+            try await checkStored(total, in: handle, name: RemotePath.lastComponent(remotePath))
             try await close(handle)
             return total
         } catch {
             await closeQuietly(handle)
+            throw error
+        }
+    }
+
+    /// Creates or empties a file. When it has to be new the server makes sure of it, also against
+    /// another connection that creates it at the same time.
+    nonisolated func openForWriting(_ path: String, mode: UInt32, isNew: Bool) async throws -> SFTPHandle {
+        do {
+            return try await open(
+                path, flags: [.write, .create, isNew ? .exclusive : .truncate], attributes: SFTPAttributes(permissions: mode)
+            )
+        } catch let error as SFTPError where isNew && !error.isConnectionLoss {
+            // SFTP has no code of its own for this.
+            if try await lstatIfExists(path) != nil { throw SFTPError.destinationExists(path) }
             throw error
         }
     }

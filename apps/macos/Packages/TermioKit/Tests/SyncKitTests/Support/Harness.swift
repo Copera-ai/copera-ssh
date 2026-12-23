@@ -23,6 +23,20 @@ struct TestDevice {
 
     func sync() async throws { try await repo.syncNow() }
 
+    /// The app is closed and opened again, with a cache on disk.
+    func relaunched(_ options: AccountSession.Options) async throws -> TestDevice {
+        await session.repository?.stop()
+        let device = TestDevice(api: api, keyStore: keyStore, session: AccountSession(api: api, keyStore: keyStore, options: options))
+        try await device.session.restore()
+        return device
+    }
+
+    func edit(_ host: Host, _ change: (inout Host) -> Void) async throws {
+        var edited = try #require(try await snapshot(host.vaultID).hosts[host.id])
+        change(&edited)
+        try await repo.save(.host(edited))
+    }
+
     /// "Sign in with Copera" as the fake API's ``FakeAPI/ssoEmail`` (no browser is opened).
     func signIn() async throws { try await session.signIn(openURL: Harness.noBrowser) }
 
@@ -71,6 +85,14 @@ enum Harness {
         try await device.session.completeAccountSetup(confirmedGroups: groups(of: confirmation))
         try await device.sync()
         return (device, confirmation.recoveryKey)
+    }
+
+    /// Options of a device whose cache is a file in a new folder, which the test deletes.
+    static func onDisk() -> (options: AccountSession.Options, directory: URL) {
+        let directory = FileManager.default.temporaryDirectory.appending(path: "synckit-\(UUID().uuidString)")
+        var options = options
+        options.cacheDirectory = directory
+        return (options, directory)
     }
 
     /// Another device of an existing account, unlocked with the recovery key.

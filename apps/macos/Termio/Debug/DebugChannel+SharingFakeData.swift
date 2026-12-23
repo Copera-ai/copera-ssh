@@ -66,7 +66,7 @@ enum SharingFakeData {
         )
         let others = [
             VaultMemberInfo(userId: "u-jordan", email: "jordan@example.test", name: "Jordan Park", role: .editor,
-                            sources: [platform], keyStatus: .keyChanged),
+                            sources: [platform], keyStatus: .keyChanged, canForgetKey: true),
             VaultMemberInfo(userId: "u-riley", email: "riley@example.test", name: "Riley Chen", role: .editor,
                             sources: [platform, direct("u-riley", "Riley Chen", .editor)], keyStatus: .unverified),
             VaultMemberInfo(userId: "u-casey", email: "casey@example.test", name: "Casey Nguyen", role: .viewer, state: .pending,
@@ -94,6 +94,37 @@ enum SharingFakeData {
             ],
             teamsCursor: nil, loading: false, loaded: true
         )
+    }
+
+    // MARK: What waits for a person
+
+    static func held(_ vault: Vault, refused: Bool) -> OrphanedChanges {
+        let gone = Vault(id: VaultID("0000000000000000000000aa") ?? .random(), name: "Old Staging", kind: .shared)
+        let home = refused ? vault : gone
+        let web = VaultItem.host(Host(vaultID: home.id, address: "web.example.test", label: "Web server"))
+        let database = VaultItem.host(Host(vaultID: home.id, address: "db.example.test", label: "Database"))
+        let group = VaultItem.group(HostGroup(vaultID: home.id, name: "Staging"))
+        func change(
+            _ id: Int64, _ reason: OrphanReason, _ item: VaultItem, isDelete: Bool = false, hasChangedSince: Bool = false
+        ) -> OrphanedChange {
+            OrphanedChange(
+                id: .init(isKept: !refused, rowId: id), reason: refused ? reason : .lostAccess, item: item, isDelete: isDelete,
+                hasChangedSince: refused && hasChangedSince
+            )
+        }
+        return OrphanedChanges(
+            vault: home,
+            changes: [
+                change(1, .limitExceeded, web), change(2, .earlierAccess, database, hasChangedSince: true),
+                change(3, .invalid, group, isDelete: true),
+            ],
+            lostAccess: !refused, canSend: refused
+        )
+    }
+
+    static func unreadable(_ vault: Vault) -> [UnreadableItem] {
+        let host = Host(vaultID: vault.id, address: "web.example.test", label: "Web server")
+        return [UnreadableItem(id: host.id, lastReadable: .host(host)), UnreadableItem(id: .random(), lastReadable: nil)]
     }
 
     // MARK: Verifications

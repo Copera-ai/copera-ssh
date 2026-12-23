@@ -78,6 +78,12 @@ import Testing
         progress.skippedSymlinks = 2
         #expect(SFTPFormat.status(progress) == "Done \u{2014} 4.0 MB \u{00B7} 2 symlinks skipped")
         progress.skippedSymlinks = 0
+        progress.skippedOthers = 1
+        #expect(SFTPFormat.status(progress) == "Done \u{2014} 4.0 MB \u{00B7} 1 other item skipped")
+        progress.skippedOthers = 0
+        progress.renamed = 2
+        #expect(SFTPFormat.status(progress) == "Done \u{2014} 4.0 MB \u{00B7} 2 renamed")
+        progress.renamed = 0
         progress.state = .failed("Permission denied: x")
         #expect(SFTPFormat.status(progress).hasPrefix("Permission denied"))
         #expect(progress.state.isFinished)

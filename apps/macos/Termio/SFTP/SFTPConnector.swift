@@ -146,6 +146,7 @@ final class SFTPConnector {
         let final = await control.waitUntilReady()
         guard !cancelled else { return }
         guard case .shell = final else {
+            broker.cancelAll() // ssh is gone, and nobody waits for the answer any more.
             stage = final
             let failure = final.failure ?? .other(exitCode: nil, lastLines: [])
             let text = ConnectionCopy.failure(failure)

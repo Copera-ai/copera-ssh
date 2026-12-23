@@ -28,6 +28,37 @@ struct ItemDocumentTests {
         #expect(decoded == host)
     }
 
+    @Test(arguments: [0, -22, 65_536, 1e12]) func aPortOutOfRangeReadsAsNotSetAndStays(_ port: Double) {
+        let fields: [String: JSONValue] = [
+            "kind": .string("host"), "address": .string("192.0.2.12"), "name": .string("Prod"), "port": .number(port),
+        ]
+        guard case var .host(host) = ItemDocument.decode(fields, id: .random(), vaultID: vaultID) else {
+            Issue.record("expected a host")
+            return
+        }
+        #expect(host.port == nil)
+        #expect(ItemDocument.encode(.host(host))["port"] == .number(port))
+        host.port = 65_535
+        #expect(ItemDocument.encode(.host(host))["port"] == .number(65_535))
+
+        guard case let .group(group) = ItemDocument.decode(
+            fields.merging(["kind": .string("group")]) { $1 }, id: .random(), vaultID: vaultID
+        ) else {
+            Issue.record("expected a group")
+            return
+        }
+        #expect(group.port == nil && ItemDocument.encode(.group(group))["port"] == .number(port))
+
+        let known = fields.merging([
+            "kind": .string("knownHost"), "hostPattern": .string("192.0.2.12"), "keyType": .string("ssh-ed25519"), "publicKey": .string("AAAA"),
+        ]) { $1 }
+        guard case let .knownHost(entry) = ItemDocument.decode(known, id: .random(), vaultID: vaultID) else {
+            Issue.record("expected a known host")
+            return
+        }
+        #expect(entry.port == 22)
+    }
+
     @Test func minimalHostOmitsUnsetFields() {
         let host = Host(vaultID: vaultID, address: "192.0.2.12", label: "  ", username: "", password: "")
         let document = ItemDocument.encode(.host(host))

@@ -176,6 +176,8 @@ final class SessionRuntime {
 
     private func changed() {
         if case .hostKey = broker.pending?.question { askedHostKey = true }
+        // ssh is gone, and nobody waits for the answer any more.
+        if broker.pending != nil, driver?.stage?.isFinal == true { broker.cancelAll() }
         if case .shell = stage { hadShell = true }
         report()
         if hadShell, case .closed = stage { onCleanExit?() }

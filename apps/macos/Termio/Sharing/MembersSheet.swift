@@ -5,7 +5,8 @@ import TermioCore
 
 /// Sharing of a vault (docs/api-sharing.md): "People and teams with access" (owner and managers
 /// add, change and remove; manager entries are the owner's call), then the members the server
-/// computes from them with state and key badge, Verify…, Make owner… (owner) and Leave vault.
+/// computes from them with state and key badge, Verify…, Make owner… (owner), Forget security key… and
+/// Leave vault.
 struct MembersSheet: View {
     let account: AccountModel
     let vault: VaultID
@@ -110,7 +111,8 @@ struct MembersSheet: View {
                 canVerify: canVerify(member),
                 canMakeOwner: isOwner && member.keyStatus != .me && member.role != .owner && member.state == .active,
                 onVerify: { Task { await account.startVerification(with: member.userId, in: vault) } },
-                onMakeOwner: { requestMakeOwner(member) }
+                onMakeOwner: { requestMakeOwner(member) },
+                onForgetKey: { model.confirm = Self.forgetKey(of: member, in: vault, account: account) }
             )
         }
     }
@@ -157,6 +159,16 @@ struct MembersSheet: View {
             confirmKind: .primary
         ) { [account, vault] in
             await account.transferOwnership(of: vault, to: member)
+        }
+    }
+
+    static func forgetKey(of member: VaultMemberInfo, in vault: VaultID, account: AccountModel) -> ConfirmRequest {
+        ConfirmRequest(
+            title: "Forget security key", message: SharingCopy.forgetKey(member.displayName),
+            item: .init(symbol: "person.fill", fill: Palette.tileHost, title: member.displayName, subtitle: member.email),
+            confirmTitle: "Forget key"
+        ) {
+            await account.forgetSecurityKey(of: member, in: vault)
         }
     }
 

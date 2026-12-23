@@ -156,7 +156,9 @@ public enum APIClientError: Error, Equatable, Sendable {
     case notSignedIn
     /// The response was not HTTP or could not be decoded.
     case invalidResponse(String)
-    /// The request never got an HTTP answer (`URLError`).
+    /// No connection was made (`URLError`): the server never got the request.
+    case unreachable(String)
+    /// The request went out, or may have, and no HTTP answer came: the server may have handled it.
     case transport(String)
 }
 

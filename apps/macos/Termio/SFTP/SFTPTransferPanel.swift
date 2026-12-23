@@ -91,6 +91,7 @@ private struct SFTPTransferRowView: View {
                     .font(Typo.caption)
                     .foregroundStyle(failed ? Palette.dangerText : Palette.textSecondary)
                     .lineLimit(1)
+                    .help(row.renamedList)
             }
             if !row.state.isFinished {
                 IconButton(symbol: "xmark", size: 26, symbolSize: 11, tint: Palette.textSecondary, help: "Cancel", action: onCancel)

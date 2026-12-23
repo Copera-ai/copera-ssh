@@ -8,6 +8,11 @@ func connectFake(_ config: FakeSFTPServer.Config = .init()) async throws -> (Fak
     return (server, client)
 }
 
+/// Another connection to the same machine, like a second host entry for it.
+func connectAgain(to server: FakeSFTPServer) async throws -> SFTPClient {
+    try await SFTPClient.connect(stream: FakeSFTPServer(config: server.config, machine: server).clientStream)
+}
+
 func randomBytes(_ count: Int, seed: UInt64 = 42) -> [UInt8] {
     var generator = SplitMix(seed: seed)
     return (0 ..< count).map { _ in UInt8(truncatingIfNeeded: generator.next()) }

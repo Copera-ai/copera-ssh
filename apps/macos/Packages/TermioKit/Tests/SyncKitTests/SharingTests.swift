@@ -102,7 +102,7 @@ import VaultCrypto
         let blob = try #require(envelope.blob.flatMap { Data(base64URL: $0) })
         let cipher = try ItemCipher(vaultId: Codec.vaultObjectId(setup.vault.id), vaultKey: oldKey)
         #expect(throws: (any Error).self) { _ = try ItemCodec.open(blob, itemId: secret.id, keyVersion: envelope.keyVersion, cipher: cipher) }
-        try await member.repo.discardOrphanedChanges(of: setup.vault.id)
+        try await member.repo.discardOrphanedChanges(of: setup.vault.id, changes: member.repo.shownChanges(of: setup.vault.id))
         #expect(try await member.repo.orphanedChanges().isEmpty)
     }
 
@@ -110,8 +110,10 @@ import VaultCrypto
         let setup = try await SharedSetup.make("leave")
         _ = try await setup.save("leave.example.com", on: setup.owner)
         let (member, _) = try await setup.add("leave-member@example.com")
+        setup.owner.api.setOffline(true)
         try await member.repo.leave(setup.vault.id)
         #expect(await setup.server.vaultState(setup.vaultId)?.rotationPending == true)
+        setup.owner.api.setOffline(false)
         #expect(try await !member.repo.vaults().contains { $0.id == setup.vault.id })
 
         try await setup.owner.sync()

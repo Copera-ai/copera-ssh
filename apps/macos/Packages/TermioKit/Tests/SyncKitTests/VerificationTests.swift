@@ -84,7 +84,7 @@ import VaultCrypto
         let memberKey = try #require(await setup.server.users[pair.memberId]?.bundle?.identityPublicKey)
         let tofu = try await setup.owner.repo.tofuPin(about: pair.memberId, publicKey: memberKey, vaultId: setup.vaultId)
         await setup.server.tamperPin(vaultId: setup.vaultId, pinner: setup.ownerId, subject: pair.memberId, pin: tofu)
-        #expect(try await setup.keyStatus(of: pair.memberId, seenBy: setup.owner) == .unverified)
+        #expect(try await setup.keyStatus(of: pair.memberId, seenBy: setup.owner) == .keyChanged)
         try await setup.owner.repo.rotateKeys(of: setup.vault.id)
         let stored = await setup.server.storedPin(vaultId: setup.vaultId, pinner: setup.ownerId, subject: pair.memberId)
         #expect(stored?.kind == .verified && stored?.pin == tofu)
@@ -152,6 +152,58 @@ import VaultCrypto
         try await Harness.waitUntil("initiator failed") { pair.initiator.state == .failed(.securityKeyChanged(userId: pair.memberId)) }
     }
 
+    @Test func theServerAloneCannotCompleteAVerification() async throws {
+        let pair = try await Self.pair("server-says", startInitiator: false)
+        let id = pair.initiator.verification.id
+        await pair.setup.server.tamperVerification(id) { $0.status = .completed }
+        await pair.initiator.step()
+        #expect(pair.initiator.state == .failed(.verificationNotCompared))
+
+        // Also when it is opened as already completed.
+        let done = try #require(await pair.setup.server.verificationState(id))
+        let opened = try await pair.member.repo.verificationFlow(for: done)
+        #expect(opened.state == .waitingForOther)
+        await opened.step()
+        #expect(opened.state == .failed(.verificationNotCompared))
+    }
+
+    @Test func aCompletedVerificationOpensAsCompletedByThePin() async throws {
+        let pair = try await Self.pair("opened-again")
+        await pair.responder.accept()
+        _ = try await Self.codes(pair)
+        await pair.initiator.confirmCodesMatch()
+        await pair.responder.confirmCodesMatch()
+        try await Harness.waitUntil("completed") { pair.initiator.state == .completed }
+        let done = try #require(await pair.setup.server.verificationState(pair.initiator.verification.id))
+        let opened = try await pair.setup.owner.repo.verificationFlow(for: done)
+        await opened.step()
+        #expect(opened.state == .completed)
+    }
+
+    @Test(arguments: [false, true]) func aFailedVerificationStartsOver(isOver: Bool) async throws {
+        let pair = try await Self.pair("start-over-\(isOver)", startInitiator: false)
+        let id = pair.initiator.verification.id
+        await pair.setup.server.tamperVerification(id) { $0.status = .completed }
+        await pair.initiator.step()
+        #expect(pair.initiator.state == .failed(.verificationNotCompared))
+        if !isOver { await pair.setup.server.tamperVerification(id) { $0.status = .accepted } }
+
+        let next = try await pair.setup.owner.repo.startVerificationOver(pair.initiator.verification)
+        #expect((next.id == id) == !isOver)
+        #expect(next.status == .pending && next.responderId == pair.memberId)
+        let initiator = try await pair.setup.owner.repo.verificationFlow(for: next)
+        let responder = try await pair.member.repo.verificationFlow(for: next)
+        initiator.pollInterval = .milliseconds(20)
+        responder.pollInterval = .milliseconds(20)
+        initiator.start()
+        await responder.accept()
+        let again = Pair(setup: pair.setup, member: pair.member, memberId: pair.memberId, initiator: initiator, responder: responder)
+        let (first, second) = try await Self.codes(again)
+        #expect(first == second)
+        initiator.stop()
+        responder.stop()
+    }
+
     @Test func declineAndCancelEndTheVerification() async throws {
         let pair = try await Self.pair("decline")
         let notes = try await pair.setup.owner.repo.notifications()
@@ -177,8 +229,12 @@ import VaultCrypto
 extension SyncedVaultRepository {
     /// Test helper: a well-formed pin about `subjectId` sealed under the `tofu` label.
     func tofuPin(about subjectId: String, publicKey: String, vaultId: String) throws -> String {
+        try pin(.tofu, about: subjectId, publicKey: publicKey, vaultId: vaultId)
+    }
+
+    func pin(_ kind: Pin.Kind, about subjectId: String, publicKey: String, vaultId: String) throws -> String {
         try Pin.seal(
-            kind: .tofu, accountKey: context.accountKey, vaultId: ObjectId(vaultId), subjectUserId: ObjectId(subjectId),
+            kind: kind, accountKey: context.accountKey, vaultId: ObjectId(vaultId), subjectUserId: ObjectId(subjectId),
             subjectPublicKey: Codec.bytes(publicKey, "key")
         ).base64URLString
     }

@@ -87,12 +87,25 @@ final class SFTPTransferCenter {
 
     // MARK: Conflicts
 
+    /// The question goes away when its transfer is cancelled, also because the connection ended.
     func ask(_ info: SFTPConflictInfo, isDemo: Bool) async -> ConflictDecision {
-        await withCheckedContinuation { continuation in
-            let item = PendingConflict(info: info, isDemo: isDemo)
-            waiting.append((item, continuation))
-            if conflict == nil { conflict = item }
+        let item = PendingConflict(info: info, isDemo: isDemo)
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                guard !Task.isCancelled else { return continuation.resume(returning: ConflictDecision(.cancel)) }
+                waiting.append((item, continuation))
+                if conflict == nil { conflict = item }
+            }
+        } onCancel: {
+            Task { @MainActor in self.withdraw(item.id) }
         }
+    }
+
+    private func withdraw(_ id: UUID) {
+        guard let index = waiting.firstIndex(where: { $0.0.id == id }) else { return }
+        let continuation = waiting.remove(at: index).1
+        if conflict?.id == id { conflict = waiting.first?.0 }
+        continuation.resume(returning: ConflictDecision(.cancel))
     }
 
     func answer(_ resolution: ConflictResolution, applyToAll: Bool) {

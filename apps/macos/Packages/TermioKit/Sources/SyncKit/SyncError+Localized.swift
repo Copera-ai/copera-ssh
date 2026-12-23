@@ -19,10 +19,13 @@ extension SyncError: LocalizedError {
         case .notManager: "Only the vault's owner or a manager can do that."
         case .securityKeyChanged: "This person's security key changed. Verify them again before sharing."
         case .verificationRoundChanged: "The verification changed after you compared the code. Start over."
+        case .verificationNotCompared: "The server says it is complete, but you have not compared the code. Start over."
         case .commitmentMismatch: "The verification failed, so someone may be intercepting it. Start over."
         case .pairingDenied: "The request was denied."
         case .pairingExpired: "The request expired. Start again."
         case .rotationFailed: "The vault's keys could not be rotated. It will be tried again on the next sync."
+        case .recoveryKeyChangedElsewhere: "Your recovery key was changed on another device. Use that one, or change it again."
+        case .itemTooLarge: "This item is too large to save."
         case .invalidState: "That cannot be done right now."
         }
     }

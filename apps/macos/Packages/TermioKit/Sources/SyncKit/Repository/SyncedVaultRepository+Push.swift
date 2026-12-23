@@ -1,175 +1,156 @@
 import APIKit
 import Foundation
+import GRDB
 import TermioCore
 import VaultCrypto
 
 extension SyncedVaultRepository {
+    private static let maxPushConflicts = 3
+
     /// Pushes pending outbox entries in creation order (so a move writes its destination before
-    /// it tombstones the source, §10). Conflicts pull and rebase, then retry; a rotation the
-    /// entry was sealed before is followed (§9.3); refusals are kept and shown, never dropped.
+    /// it tombstones the source, §10). A conflict pulls, rebases and tries again; a refused entry is
+    /// kept and shown, never dropped (§9.3).
     func pushOutbox() async throws {
-        var skipped: Set<Int64> = []
-        var conflicts: [Int64: Int] = [:]
-        while let entry = try cache.outbox(state: .pending).first(where: { $0.id.map { !skipped.contains($0) } ?? false }),
-              let entryId = entry.id {
+        var last: Int64 = 0 // Entries up to this one are done for this round.
+        var current: Int64 = 0
+        var conflicts = 0
+        while let entry = try cache.read({ try $0.nextPending(after: last) }), let id = entry.id {
+            if id != current { (current, conflicts) = (id, 0) }
             guard let vault = VaultID(entry.vaultId), let runtime = runtimes[vault], !runtime.removed else {
-                var orphan = entry
-                orphan.state = .noAccess
-                try cache.updateOutbox(orphan)
+                last = id // Its changes were set apart when it was closed.
                 continue
             }
             if runtime.isReadOnly {
-                if runtime.info.me.role == .viewer {
-                    var refused = entry
-                    refused.state = .readOnly
-                    try cache.updateOutbox(refused)
-                }
-                skipped.insert(entryId)
+                if runtime.info.me.role == .viewer { try refuse(entry, .readOnly) }
+                last = id
                 continue
             }
             do {
-                try await push(entry, runtime: runtime)
+                if try await !push(entry, to: vault) { last = id }
             } catch let error as APIError {
+                if let state = Self.refusal(error.code) {
+                    try refuse(entry, state)
+                    if state == .readOnly { engine.wantsRefresh = true } // The role changed.
+                    continue
+                }
                 switch error.code {
                 case .versionConflict, .keyVersionMismatch:
-                    conflicts[entryId, default: 0] += 1
-                    if conflicts[entryId, default: 0] > 3 {
-                        skipped.insert(entryId)
+                    conflicts += 1
+                    if conflicts > Self.maxPushConflicts {
+                        last = id
                         continue
                     }
                     if error.code == .keyVersionMismatch { try await refreshVaultInfo(vault) }
                     try await pull(vault)
-                case .readOnly:
-                    try setState(.readOnly, of: entry)
-                    runtimes[vault]?.info.me.role = .viewer
-                    post(.statusChanged(vault))
-                case .notFound, .forbidden:
+                case .notFound, .forbidden, .pendingMember:
                     engine.wantsRefresh = true
-                    skipped.insert(entryId)
-                case .limitExceeded, .validationError:
-                    try setState(.rejected, of: entry)
-                default:
-                    throw error
+                    last = id
+                default: throw error
                 }
             }
         }
     }
 
-    private func setState(_ state: OutboxState, of entry: OutboxRecord) throws {
-        guard var current = try cache.outboxEntry(vaultId: entry.vaultId, itemId: entry.itemId) else { return }
-        current.state = state
-        try cache.updateOutbox(current)
+    /// The lasting reasons to refuse a write: the entry waits for a person.
+    private static func refusal(_ code: APIErrorCode) -> OutboxState? {
+        switch code {
+        case .readOnly: .readOnly
+        case .limitExceeded: .limitExceeded
+        case .validationError: .invalid
+        case .payloadTooLarge: .tooLarge
+        default: nil
+        }
     }
 
-    private func push(_ original: OutboxRecord, runtime: VaultRuntime) async throws {
-        guard let itemId = ItemID(string: original.itemId) else {
-            if let id = original.id { try cache.deleteOutbox(id: id) }
-            return
+    private func refuse(_ entry: OutboxRecord, _ state: OutboxState) throws {
+        let stopped: Set<StoppedMove> = try cache.write { db in
+            try db.setOutboxState(entry, state)
+            guard try db.outboxEntry(vaultId: entry.vaultId, itemId: entry.itemId)?.state == state else { return [] }
+            return try stopMoves(db.movesWaiting(for: entry.vaultId, itemId: entry.itemId), db: db)
         }
-        let entry = try resealIfNeeded(original, runtime: runtime, itemId: itemId)
-        let envelope: APIItemEnvelope
-        if let blob = entry.blob {
-            envelope = try await api.putItem(
-                vaultId: entry.vaultId, itemId: entry.itemId,
-                APIPutItemRequest(baseRev: entry.baseRev, keyVersion: entry.keyVersion, blob: blob.base64URLString)
-            )
-        } else {
-            if entry.baseRev == 0 {
-                if let id = entry.id { try cache.deleteOutbox(id: id) }
-                return
-            }
-            envelope = try await api.deleteItem(vaultId: entry.vaultId, itemId: entry.itemId, baseRev: entry.baseRev)
-        }
-        let latest = try cache.outboxEntry(vaultId: entry.vaultId, itemId: entry.itemId)
-        let editedMeanwhile = latest.flatMap { $0.edits != entry.edits ? $0 : nil }
-        let record = ItemRecord(
-            vaultId: entry.vaultId, itemId: entry.itemId, rev: envelope.rev, seq: envelope.seq, keyVersion: envelope.keyVersion,
-            blob: envelope.deleted ? nil : (envelope.blob.flatMap { Data(base64URL: $0) } ?? entry.blob), deleted: envelope.deleted
-        )
-        try cache.completePush(entry: entry, envelope: record, editedMeanwhile: editedMeanwhile)
+        show(stopped)
         if let vault = VaultID(entry.vaultId) { post(.statusChanged(vault)) }
     }
 
-    /// An entry sealed under an older key (written before a rotation reached us) is re-sealed
-    /// under the current key; writers seal only under `localMaxKeyVersion` (§8.4).
-    private func resealIfNeeded(_ entry: OutboxRecord, runtime: VaultRuntime, itemId: ItemID) throws -> OutboxRecord {
-        guard let blob = entry.blob, let current = runtime.currentKey, entry.keyVersion != current.keyVersion else { return entry }
-        let objectId = try Codec.vaultObjectId(runtime.id)
-        guard let old = runtime.keys[entry.keyVersion] else { throw SyncError.vaultKeyUnavailable(runtime.id) }
-        let document = try ItemCodec.open(blob, itemId: itemId, keyVersion: entry.keyVersion, cipher: ItemCipher(vaultId: objectId, vaultKey: old))
-        var updated = entry
-        updated.blob = try ItemCodec.seal(document, itemId: itemId, cipher: ItemCipher(vaultId: objectId, vaultKey: current))
-        updated.keyVersion = current.keyVersion
-        try cache.updateOutbox(updated)
-        return updated
-    }
-
-    // MARK: Orphaned changes (§9.3)
-
-    /// Outbox entries the server will not take: "You no longer have access to <vault>. N
-    /// unsynced changes" (or read-only), decrypted for "Copy to another vault".
-    public func orphanedChanges() -> [OrphanedChanges] {
-        let entries = ((try? cache.outbox()) ?? []).filter { $0.state == .noAccess || $0.state == .readOnly }
-        var result: [OrphanedChanges] = []
-        for (vaultId, group) in Dictionary(grouping: entries, by: \.vaultId).sorted(by: { $0.key < $1.key }) {
-            guard let vault = VaultID(vaultId), let runtime = runtimes[vault], let objectId = try? Codec.vaultObjectId(vault) else { continue }
-            let items: [VaultItem] = group.compactMap { entry in
-                guard let blob = entry.blob, let itemId = ItemID(string: entry.itemId), let key = runtime.keys[entry.keyVersion],
-                      let document = try? ItemCodec.open(
-                        blob, itemId: itemId, keyVersion: entry.keyVersion, cipher: ItemCipher(vaultId: objectId, vaultKey: key)
-                      ) else { return nil }
-                return ItemDocument.decode(document, id: itemId, vaultID: vault)
+    /// False when the entry cannot be sealed under the current key, or is still behind: it stays.
+    private func push(_ chosen: OutboxRecord, to vault: VaultID) async throws -> Bool {
+        guard let runtime = runtimes[vault], let itemId = ItemID(string: chosen.itemId) else { return false }
+        var latest = chosen
+        if chosen.isBehind {
+            let merged = try cache.write { db in
+                try mergeAgain(chosen, itemId: itemId, runtime: runtime, db: db)
+                return try db.outboxEntry(vaultId: chosen.vaultId, itemId: chosen.itemId)
             }
-            result.append(OrphanedChanges(vault: runtime.snapshot.vault, items: items, lostAccess: runtime.removed))
+            showStored(vault)
+            guard let merged else { return true } // Nothing was left to send.
+            guard !merged.isBehind, merged.state == .pending else { return false }
+            latest = merged
         }
-        return result
+        guard let entry = try reseal(latest, itemId: itemId, runtime: runtime) else { return false }
+        let isFirstTry = try cache.write { db in
+            try entry.version.map { try db.addSent(vaultId: entry.vaultId, itemId: entry.itemId, version: $0) } ?? false
+        }
+        let envelope: APIItemEnvelope
+        do {
+            if let blob = entry.blob {
+                envelope = try await api.putItem(
+                    vaultId: entry.vaultId, itemId: entry.itemId,
+                    APIPutItemRequest(baseRev: entry.baseRev, keyVersion: entry.keyVersion, blob: blob.base64URLString)
+                )
+            } else {
+                envelope = try await api.deleteItem(vaultId: entry.vaultId, itemId: entry.itemId, baseRev: entry.baseRev)
+            }
+        } catch {
+            if isFirstTry, LostAnswer.isSettled(error) { try forgetSent(entry, itemId: itemId, vault: vault) }
+            throw error
+        }
+        // What was sent, not the server's echo of it.
+        let accepted = ItemRecord(
+            vaultId: entry.vaultId, itemId: entry.itemId, rev: envelope.rev, seq: envelope.seq, keyVersion: entry.keyVersion,
+            blob: entry.blob, deleted: entry.blob == nil
+        )
+        let hasReleased = try cache.write { db in
+            try db.deleteSent(vaultId: entry.vaultId, itemId: entry.itemId)
+            try accepted.save(db)
+            if var newer = try db.outboxEntry(vaultId: entry.vaultId, itemId: entry.itemId) {
+                if newer.edits == entry.edits {
+                    try db.deleteOutbox(id: newer.id)
+                } else {
+                    newer.baseRev = envelope.rev // Edited again during the push.
+                    try newer.update(db)
+                }
+            }
+            return try db.releaseMoves()
+        }
+        if hasReleased { requestSync() }
+        post(.statusChanged(vault))
+        return true
     }
 
-    /// "Discard": drops the refused changes of a vault (and the vault's leftovers if it is gone).
-    public func discardOrphanedChanges(of vault: VaultID) throws {
-        for entry in try cache.outbox(vaultId: vault.rawValue) where entry.state != .pending {
-            if let id = entry.id { try cache.deleteOutbox(id: id) }
-        }
-        if runtimes[vault]?.removed == true {
-            try cache.deleteVault(vault.rawValue)
-            runtimes[vault] = nil
+    /// This version was surely not applied. A delete queued meanwhile, in case it had been, may have
+    /// nothing left to delete.
+    private func forgetSent(_ entry: OutboxRecord, itemId: ItemID, vault: VaultID) throws {
+        guard let runtime = runtimes[vault] else { return }
+        try cache.write { db in
+            try db.deleteSent(vaultId: entry.vaultId, itemId: entry.itemId, blob: entry.blob)
+            if let queued = try db.outboxEntry(vaultId: entry.vaultId, itemId: entry.itemId), queued.blob == nil {
+                try enqueue((itemId, nil), in: runtime, db: db)
+            }
         }
         post(.statusChanged(vault))
     }
 
-    /// "Copy to another vault": re-creates the refused items in `destination` with new ids
-    /// (references to items that do not travel are dropped, §10), then discards them here.
-    public func copyOrphanedChanges(of vault: VaultID, to destination: VaultID) throws {
-        guard let orphaned = orphanedChanges().first(where: { $0.vault.id == vault }) else { return }
-        var target = try snapshot(of: destination)
-        for item in orphaned.items {
-            switch item {
-            case var .host(host):
-                host.id = .random()
-                host.vaultID = destination
-                host.parentID = nil
-                host.keyID = nil
-                host.extras["jumpHostIds"] = nil
-                SnapshotRules.put(.host(host), into: &target)
-            case var .group(group):
-                group.id = .random()
-                group.vaultID = destination
-                group.parentID = nil
-                group.keyID = nil
-                SnapshotRules.put(.group(group), into: &target)
-            case var .key(key):
-                key.id = .random()
-                key.vaultID = destination
-                SnapshotRules.put(.key(key), into: &target)
-            case var .knownHost(knownHost):
-                knownHost.id = .random()
-                knownHost.vaultID = destination
-                SnapshotRules.put(.knownHost(knownHost), into: &target)
-            case .unknown:
-                continue
-            }
-        }
-        try commit(target)
-        try discardOrphanedChanges(of: vault)
+    /// Writers seal only under the current key (§8.4): an entry from before a rotation is sealed
+    /// again. nil when its key is not here.
+    private func reseal(_ entry: OutboxRecord, itemId: ItemID, runtime: VaultRuntime) throws -> OutboxRecord? {
+        guard entry.blob != nil, let current = runtime.currentKey, entry.keyVersion != current.keyVersion else { return entry }
+        guard let document = ItemCodec.open(entry.version, itemId: itemId, vaultId: runtime.id, keys: runtime.keys) else { return nil }
+        var resealed = entry
+        resealed.blob = try ItemCodec.seal(
+            document, itemId: itemId, cipher: ItemCipher(vaultId: Codec.vaultObjectId(runtime.id), vaultKey: current)
+        )
+        resealed.keyVersion = current.keyVersion
+        try cache.write { try resealed.update($0) }
+        return resealed
     }
 }

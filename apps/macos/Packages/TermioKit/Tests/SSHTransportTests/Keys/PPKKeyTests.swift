@@ -75,6 +75,15 @@ struct PPKKeyTests {
         #expect(throws: SSHKeyError.unsupportedPPKv3Encryption) { try ParsedPrivateKey.parse(text).decrypt(passphrase: "p") }
     }
 
+    /// Each setting within its own bound, both together minutes of work.
+    @Test func argon2WorkIsBounded() throws {
+        let key = try SSHPrivateKey.generate(.ed25519)
+        let text = try PPKTestBuilder.build(key, version: 3, passphrase: "p")
+            .replacingOccurrences(of: "Argon2-Memory: 64", with: "Argon2-Memory: 8192")
+            .replacingOccurrences(of: "Argon2-Passes: 2", with: "Argon2-Passes: 1000")
+        #expect(throws: SSHKeyError.unsupportedPPKv3Encryption) { try ParsedPrivateKey.parse(text).decrypt(passphrase: "p") }
+    }
+
     // MARK: - Fixed fixtures
 
     // TEST-ONLY KEY, not used anywhere. Provenance: `PPKTestBuilder` (written from the PuTTY manual,

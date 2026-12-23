@@ -22,10 +22,11 @@ extension SFTPClient {
     /// Server → server copy, streamed with no temp file: up to `window` chunks in flight, each one
     /// READ from the source and WRITTEN to the destination at the same offset. Works within one
     /// session (same client twice) and across two hosts. The chunk respects both servers' limits.
+    /// `onOpen` runs once the destination is open, and so emptied. `isNew`: fails when there is something by then.
     @discardableResult
     public static func copy(
-        _ source: RemoteFile, to destination: RemoteFile, mode: UInt32 = 0o644,
-        tuning: SFTPTransferTuning = .automatic, progress: (@Sendable (Int64) -> Void)? = nil
+        _ source: RemoteFile, to destination: RemoteFile, mode: UInt32 = 0o644, isNew: Bool = false,
+        tuning: SFTPTransferTuning = .automatic, onOpen: (@Sendable () -> Void)? = nil, progress: (@Sendable (Int64) -> Void)? = nil
     ) async throws -> Int64 {
         let readLimit = await source.client.limits?.maxRead
         let writeLimit = await destination.client.limits?.maxWrite
@@ -34,20 +35,22 @@ extension SFTPClient {
         let input = try await source.client.open(source.path, flags: .read)
         let output: SFTPHandle
         do {
-            output = try await destination.client.open(
-                destination.path, flags: [.write, .create, .truncate], attributes: SFTPAttributes(permissions: mode)
-            )
+            output = try await destination.client.openForWriting(destination.path, mode: mode, isNew: isNew)
         } catch {
             await source.client.closeQuietly(input)
             throw error
         }
+        onOpen?()
         do {
-            let size = try await source.client.fstat(input).size ?? UInt64.max
+            let name = RemotePath.lastComponent(source.path)
+            let size = try await source.client.fstat(input).size
             let total = try await stream(
                 from: RemoteHandle(client: source.client, handle: input), to: RemoteHandle(client: destination.client, handle: output),
-                size: size, plan: (window, chunk), progress: progress
+                size: Self.readLimit(size), plan: (window, chunk), progress: progress
             )
+            try checkComplete(total, of: size, path: source.path)
             try await destination.client.fsync(output)
+            try await destination.client.checkStored(total, in: output, name: name)
             try await destination.client.close(output)
             try await source.client.close(input)
             return total
@@ -108,13 +111,20 @@ extension SFTPClient {
 
 /// This Mac → this Mac, in 1 MiB chunks with progress and cancellation.
 enum LocalCopy {
-    static func copy(from source: String, to destination: String, mode: UInt32, progress: @Sendable (Int64) -> Void) async throws {
+    static func copy(
+        from source: String, to destination: String, mode: UInt32, isNew: Bool, onOpen: (@Sendable () -> Void)? = nil,
+        progress: @Sendable (Int64) -> Void
+    ) async throws {
         let input = Darwin.open(source, O_RDONLY | O_CLOEXEC)
         guard input >= 0 else { throw SFTPError.localError("open \(source)") }
         defer { Darwin.close(input) }
-        let output = Darwin.open(destination, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, mode_t(mode))
+        let output = Darwin.open(destination, O_WRONLY | O_CREAT | (isNew ? O_EXCL : O_TRUNC) | O_CLOEXEC, mode_t(mode))
+        if output < 0, isNew, errno == EEXIST { throw SFTPError.destinationExists(destination) }
         guard output >= 0 else { throw SFTPError.localError("open \(destination)") }
         defer { Darwin.close(output) }
+        onOpen?()
+        var info = Darwin.stat()
+        guard Darwin.fstat(input, &info) == 0 else { throw SFTPError.localError("stat \(source)") }
         var buffer = [UInt8](repeating: 0, count: 1 << 20)
         var total: Int64 = 0
         while true {
@@ -137,5 +147,6 @@ enum LocalCopy {
             progress(total)
             await Task.yield()
         }
+        guard total >= Int64(info.st_size) else { throw SFTPError.localError("read \(source)", EIO) } // it shrank
     }
 }

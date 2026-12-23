@@ -1,13 +1,13 @@
 <div align="center">
 
-# Copera SSH (aka Termio)
+# Copera SSH
 
 **An open-source SSH client for macOS with end-to-end encrypted vaults you can self-host.**
 
 [![macOS 26+](https://img.shields.io/badge/macOS-26%2B-1C86F6?logo=apple&logoColor=white)](#requirements)
 [![Apple Silicon](https://img.shields.io/badge/Apple%20Silicon-arm64-1C86F6)](#requirements)
 [![Swift 6](https://img.shields.io/badge/Swift-6-F05138?logo=swift&logoColor=white)](https://www.swift.org)
-[![Latest release](https://img.shields.io/github/v/release/Copera-ai/termio?color=1C86F6&label=release)](https://github.com/Copera-ai/termio/releases/latest)
+[![Latest release](https://img.shields.io/github/v/release/Copera-ai/copera-ssh?color=1C86F6&label=release)](https://github.com/Copera-ai/copera-ssh/releases/latest)
 [![License: AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0-lightgrey)](LICENSE)
 
 <img src="docs/images/vaults.png" alt="The vaults window: Hosts, Keychain and Known Hosts in the sidebar, groups Home Lab, Staging and Production, and a grid of hosts such as api-1, db-primary and bastion" width="100%">
@@ -20,7 +20,7 @@ server only ever stores sealed blobs: it never sees a host name, a username, a p
 
 ## Download
 
-**[Download the latest release](https://github.com/Copera-ai/termio/releases/latest)**: open
+**[Download the latest release](https://github.com/Copera-ai/copera-ssh/releases/latest)**: open
 the `.dmg` and drag Copera SSH to Applications.
 
 - Signed with a Developer ID and notarized by Apple, so it opens without Gatekeeper warnings.
@@ -51,6 +51,13 @@ macOS 26 (Tahoe) or later on an Apple Silicon Mac (M1 or newer).
   code, or with your recovery key.
 - **Shared vaults.** Invite members as editors or viewers, verify them with a security code,
   remove them and rotate the vault key.
+
+### Known limits
+
+- **Junctions on Windows servers.** The app treats a junction as a link when the server tells it apart from
+  a folder, as OpenSSH for Windows 9.5 does. Another version may answer the same for both. Copying a
+  folder from such a server then also copies what its junctions lead to, and merging into a folder can
+  write through them. Deleting a folder first tries to remove the junction itself, on every server.
 
 ## Screenshots
 
@@ -104,15 +111,14 @@ is documented step by step in [`docs/deploy.md`](docs/deploy.md); the API contra
 
 ## Build from source
 
-Requirements: macOS 26+, Apple Silicon, Xcode 26+, Node 26 (`.nvmrc`), pnpm, Docker, and an Apple
-Development signing identity.
+### macOS app
+
+Requirements: macOS 26+, Apple Silicon, Xcode 26+ and an Apple Development signing identity.
 
 ```sh
 brew install xcodegen swiftlint
 echo "<your team id>" > apps/macos/.team-id   # gitignored; or export TEAM_ID
 ```
-
-### macOS app
 
 | Command (in `apps/macos`) | What it does                                                                 |
 | ------------------------- | ---------------------------------------------------------------------------- |
@@ -127,6 +133,8 @@ Debug builds are signed too (keychain items survive rebuilds) and talk to the lo
 `http://127.0.0.1:3000/api`. The Makefile reads the team id and never prints it.
 
 ### API and web portal
+
+Requirements: Node 26 (`.nvmrc`), pnpm and Docker.
 
 ```sh
 pnpm install
@@ -155,6 +163,8 @@ docs/                API contract, encryption spec + vectors, design and deploy 
 
 ## Releasing
 
+Release notes are in [`CHANGELOG.md`](CHANGELOG.md).
+
 Releases are tagged `v<x.y.z>` and published as GitHub Releases. The build number is the commit
 count, so it always grows.
 
@@ -166,7 +176,7 @@ make publish VERSION=0.2.0             # tag, push the tag and create the GitHub
 ```
 
 Every release carries the full Sparkle appcast as an asset, so the app's feed is always
-`https://github.com/Copera-ai/termio/releases/latest/download/appcast.xml`. Release notes come
+`https://github.com/Copera-ai/copera-ssh/releases/latest/download/appcast.xml`. Release notes come
 from `RELEASE_NOTES` (a Markdown file) or a `## 0.2.0` section in `CHANGELOG.md`.
 
 One-time setup:

@@ -60,7 +60,7 @@ extension APIClientError: LocalizedError {
         case .notConfigured: "No server is configured for this app."
         case .notSignedIn: "You are signed out. Sign in again."
         case .invalidResponse: "The server sent a response this app does not understand."
-        case .transport: "Cannot reach the server. Check your connection."
+        case .unreachable, .transport: "Cannot reach the server. Check your connection."
         }
     }
 }

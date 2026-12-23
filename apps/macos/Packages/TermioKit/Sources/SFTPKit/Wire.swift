@@ -68,6 +68,8 @@ public struct SFTPAttributes: Sendable, Equatable {
 
     public var kind: FileEntry.Kind { FileEntry.kind(forMode: permissions ?? 0) }
     public var isDirectory: Bool { kind == .directory }
+    /// The server did not say what this is.
+    var hasNoType: Bool { (permissions ?? 0) & FileMode.typeMask == 0 }
     public var modified: Date? { mtime.map { Date(timeIntervalSince1970: TimeInterval($0)) } }
 }
 
@@ -87,8 +89,13 @@ public struct SFTPFileSystemStats: Sendable, Equatable {
     public var freeBlocks: UInt64
     public var availableBlocks: UInt64
     public var maxNameLength: UInt64
-    public var availableBytes: UInt64 { availableBlocks * fragmentSize }
-    public var totalBytes: UInt64 { blocks * fragmentSize }
+    public var availableBytes: UInt64 { Self.bytes(availableBlocks, fragmentSize) }
+    public var totalBytes: UInt64 { Self.bytes(blocks, fragmentSize) }
+
+    private static func bytes(_ blocks: UInt64, _ size: UInt64) -> UInt64 {
+        let (bytes, isTooMuch) = blocks.multipliedReportingOverflow(by: size)
+        return isTooMuch ? .max : bytes
+    }
 }
 
 /// One READDIR name.

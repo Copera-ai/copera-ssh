@@ -141,7 +141,7 @@ enum RecoveryKeyFile {
 
         \(recoveryKey)
 
-        Keep this file somewhere safe and offline. Anyone with this key and your password can open your vaults.
+        Keep this file somewhere safe and offline. Whoever has this key and can sign in to your Copera account can open your vaults.
         Created \(Date().formatted(date: .abbreviated, time: .omitted)).
 
         """

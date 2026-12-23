@@ -1,4 +1,4 @@
-# Termio for macOS — XcodeGen spec. Single source of truth for signing, entitlements and
+# Copera SSH for macOS — XcodeGen spec. Single source of truth for signing, entitlements and
 # Info.plist keys. Run `make gen` after editing; never edit the generated Termio.xcodeproj
 # (it is gitignored).
 #

@@ -7,12 +7,12 @@ import SyncKit
 /// (no network, invented values only):
 ///
 ///     fake welcome                      fake signin [migrate]      fake waitingBrowser
-///     fake signinAgain
+///     fake signinAgain                  fake switch [n]
 ///     fake recovery                     fake recoveryConfirm       fake recover
 ///     fake approveWaiting               fake approveCode <6 digits>  fake approveFailed
 ///     fake incoming <device name…>      fake confirm <6 digits> <device name…>   fake approved
-///     fake signoutGuard <n>             fake devices               fake rotated
-///     fake error <text…>                fake notice <text…>        fake reset
+///     fake signoutGuard <n>             fake devices               fake rotated [unconfirmed]
+///     fake error <text…>                fake notice <text…> | warning        fake reset
 ///     fake localStoreUnavailable [missing|mismatch|unreadable]   (the gate only; nothing on disk)
 ///
 /// `fake reset` puts back the real mode, state, user and devices saved by the first fake.
@@ -52,6 +52,11 @@ private enum AccountFakes {
             account.migrateLocalOnReady = rest == "migrate"
             account.waitingForBrowser = command == "waitingBrowser"
             account.user = command == "signinAgain" ? fakeUser : nil
+        case "switch":
+            gate(account, mode: .account, state: .needsSwitchConfirmation)
+            account.pendingSwitch = AccountSwitch(
+                email: fakeUser.email, workspaceName: fakeUser.workspaceName, unsyncedChanges: Int(rest) ?? 3
+            )
         case "recovery", "recoveryConfirm":
             gate(account, mode: .account, state: .needsKeySetup)
             account.recovery = RecoveryKeyConfirmation(recoveryKey: recoveryKey, groupsToConfirm: [2, 7, 11])
@@ -79,9 +84,10 @@ private enum AccountFakes {
             account.state = .ready
             account.user = fakeUser
             account.devices = devices()
-        case "rotated": account.rotatedRecoveryKey = rotatedKey
+        case "rotated": account.rotatedRecoveryKey = RecoveryKeyChange(recoveryKey: rotatedKey, isConfirmed: rest != "unconfirmed")
         case "error": account.error = rest.isEmpty ? "Cannot reach the server. Check your connection." : rest
-        case "notice": account.notice = rest.isEmpty ? "Recovery key copied." : rest
+        case "notice": account.notice = rest.isEmpty ? "Recovery key copied." : AccountNotice(rest)
+        case "warning": account.notice = .warning(HeldCopy.moveStopped(from: "Personal", to: "Team"))
         case "localStoreUnavailable":
             gate(account, mode: .localOnly, state: .signedOut)
             account.localStoreError = ["mismatch": .keyMismatch, "unreadable": .unreadable][rest] ?? .keyMissing

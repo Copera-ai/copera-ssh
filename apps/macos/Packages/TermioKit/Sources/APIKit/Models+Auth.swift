@@ -5,6 +5,7 @@ import Foundation
 /// `DevicePlatform`. Unknown server values decode to ``unknown``.
 public enum APIPlatform: String, Codable, Sendable, Equatable, CaseIterable {
     case macos
+    case windows
     case web
     case unknown
 

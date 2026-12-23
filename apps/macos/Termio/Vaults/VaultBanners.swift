@@ -3,7 +3,7 @@ import SyncKit
 import TermioCore
 
 /// Banners above the vault content: key rotation due (owner, manager), key / role states of the current
-/// vault, refused changes for any vault, and the last failed save (dismissible).
+/// vault, items of it that do not open, refused changes for any vault, the recovery key, and the last failed save (dismissible).
 struct VaultBanners: View {
     @Environment(AppModel.self) private var model
 
@@ -23,6 +23,8 @@ struct VaultBanners: View {
         if model.store.lastError != nil { return true }
         guard let account = model.account, account.isReady else { return false }
         return account.needsRotation(vault) || statusBanner(account) != nil || !account.orphaned.isEmpty
+            || !unreadable(account).isEmpty || account.recoveryKeyNotice != nil
+            || account.moveProblem != nil
     }
 
     @ViewBuilder
@@ -47,14 +49,62 @@ struct VaultBanners: View {
                 }
             }
         }
+        recoveryBanner(account)
+        unreadableBanner(account)
+        if let problem = account.moveProblem {
+            SharingBanner(
+                symbol: "tray.and.arrow.up.fill", tone: .warning,
+                title: HeldCopy.moveTitle(problem), message: HeldCopy.moveMessage(problem)
+            ) {
+                if let alternative = HeldCopy.moveAlternative(problem) {
+                    Button(alternative) { Task { await account.retryLocalMove(isThere: true) } }
+                        .buttonStyle(AppButtonStyle(kind: .secondary, height: Metrics.smallButtonHeight))
+                        .disabled(account.busy)
+                }
+                Button(HeldCopy.moveButton(problem)) { Task { await account.retryLocalMove() } }
+                    .buttonStyle(AppButtonStyle(kind: .secondary, height: Metrics.smallButtonHeight))
+                    .disabled(account.busy)
+            }
+        }
         ForEach(account.orphaned) { orphan in
             SharingBanner(
                 symbol: "tray.and.arrow.up.fill", tone: .warning,
-                title: "\(SharingCopy.changes(orphan.items.count)) could not be saved to \(orphan.vault.name)",
-                message: orphan.lostAccess ? "You no longer have access to that vault." : "You can only view that vault."
+                title: HeldCopy.bannerTitle(orphan), message: HeldCopy.bannerMessage(orphan)
             ) {
                 Button("Review\u{2026}") { model.sharing.open(.orphaned(orphan.vault.id), account: account) }
                     .buttonStyle(AppButtonStyle(kind: .secondary, height: Metrics.smallButtonHeight))
+            }
+        }
+    }
+
+    private func unreadable(_ account: AccountModel) -> [UnreadableItem] { account.unreadable[vault] ?? [] }
+
+    @ViewBuilder
+    private func unreadableBanner(_ account: AccountModel) -> some View {
+        let count = unreadable(account).count
+        if count > 0 {
+            SharingBanner(
+                symbol: "doc.badge.ellipsis", tone: .warning,
+                title: HeldCopy.unreadableTitle(count, in: account.vaultName(vault)),
+                message: "The rest of the vault goes on syncing."
+            ) {
+                Button("Review\u{2026}") { model.sharing.open(.unreadable(vault), account: account) }
+                    .buttonStyle(AppButtonStyle(kind: .secondary, height: Metrics.smallButtonHeight))
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func recoveryBanner(_ account: AccountModel) -> some View {
+        if let notice = account.recoveryKeyNotice {
+            SharingBanner(
+                symbol: "key.horizontal.fill", tone: notice == .newKeyWorks || notice == .previousKeyWorks ? .info : .warning,
+                title: HeldCopy.recoveryTitle(notice), message: HeldCopy.recoveryMessage(notice)
+            ) {
+                if notice != .unconfirmed {
+                    Button("OK") { Task { await account.acknowledgeRecoveryKeyNotice() } }
+                        .buttonStyle(AppButtonStyle(kind: .secondary, height: Metrics.smallButtonHeight))
+                }
             }
         }
     }

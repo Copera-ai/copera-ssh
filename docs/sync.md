@@ -55,7 +55,7 @@ unchanged in place of `InMemoryVaultRepository`.
 | `.signedOut` | Welcome: "Sign in with Copera" | `signIn(openURL:)` (then `GET /session` and `POST /devices`) |
 | `.needsKeySetup` | First device: recovery key | `beginAccountSetup()` → `RecoveryKeyConfirmation { recoveryKey, groupsToConfirm }`: show the key (13 groups), then ask for the listed groups (0-based) → `completeAccountSetup(confirmedGroups: [index: typed])` (`recoveryConfirmationMismatch` on a typo). Uploads the bundle, stores MK, creates the personal vault (on the first sync, so an interrupted setup repairs itself). |
 | `.needsDeviceApproval` | "Approve from another device" or "Use recovery key" | `makePairingRequest()` (below) or `recover(recoveryKey:)` (`recoveryKeyTypo` / `wrongRecoveryKey` / `keysDoNotMatchAccount`) |
-| `.ready` | The app | `repository`, `devices()`, `revokeDevice(id:)`, `rotateRecoveryKey()` (show the returned key once), `openPairingRequests()`, `makePairingApproval(for:)`, `signOut(force:)` |
+| `.ready` | The app | `repository`, `devices()`, `revokeDevice(id:)`, `rotateRecoveryKey()` (show the returned key once; a lost answer is settled as in §5.4), `openPairingRequests()`, `makePairingApproval(for:)`, `signOut(force:)` |
 
 - `restore()` works offline when the keychain holds MK and the cache holds the bundle (§4.5 is
   re-checked against the cached bundle); `user` is then filled from the cache.
@@ -91,6 +91,13 @@ numbers match. It will be able to open all your vaults." → `approve()` / `deny
 - Conflicts: a newer server version is merged into the pending edit per top-level field (local
   wins on the same field; unknown fields included; a local edit revives a remote delete; a local
   delete stays a delete), re-sealed, retried with the new `baseRev`.
+- A write whose answer was lost counts as possibly applied until a pull settles it; deleting such an
+  item still queues a tombstone (§8.5).
+- The cursor, like all sync state, advances in memory only after the page is stored in the cache.
+- `localMaxKeyVersion` and the remembered pins belong to the vault id: they outlive a removal and apply
+  again when the vault comes back (§6.4, §7.5). Only a local wipe deletes them.
+- A live item that does not open is kept with its `rev` and blob, counted as "can't be read", and only a
+  person restores or deletes it (§8.4).
 - `KEY_VERSION_MISMATCH` → re-fetch the member record, open the new grant, rebase, re-seal.
 - Items under a newer key than our grant (`classifyItem` → `.awaitingNewerGrant`): the member record
   is re-fetched once; if still old the vault shows **Waiting for new key** and the cursor stays
@@ -113,7 +120,7 @@ numbers match. It will be able to open all your vaults." → `approve()` / `deny
 | `waitingForKey` | "Waiting for new key": last accepted items, read-only, marked stale (`showsStaleItems`) |
 | `waitingForAccess` | "Waiting for access": this user is a `pending` member; an owner or manager app must grant (no items) |
 | `granterKeyChanged(userId)` | "<name>'s security key changed": the grant comes from a granter whose pinned key changed; not opened |
-| `keyRolledBack` | "This vault's key was rolled back by the server" (read-only) |
+| `keyRolledBack` | "This vault's key was rolled back by the server" (read-only); ends when a grant at `localMaxKeyVersion` or newer opens |
 | `rotating` | "Rotating keys…" |
 | `error(message)` | error badge |
 
@@ -126,6 +133,11 @@ numbers match. It will be able to open all your vaults." → `approve()` / `deny
 to <vault>. N unsynced changes" (`lostAccess`) or "You can only view <vault>" (viewer), with
 **Copy to another vault** → `copyOrphanedChanges(of:to:)` and **Discard** →
 `discardOrphanedChanges(of:)`.
+
+The same holds for every lasting refusal (`LIMIT_EXCEEDED`, `VALIDATION_ERROR`, `PAYLOAD_TOO_LARGE`),
+shown with its reason and "Try again". Refused changes are rebased by later pulls, and changes kept
+from an earlier membership survive the vault coming back and wait for the person's choice. None is
+dropped without that choice, and a vault that holds one is not shown as fully synced.
 
 ### Move / copy (§10)
 
@@ -148,24 +160,28 @@ them, then `active`.
 | `access(of:)`, `addAccess`, `changeAccess`, `removeAccess` | principals (✱ except remove); only the owner manages `manager` entries |
 | `members(of:)` → `[VaultMemberInfo]` | `state`, `sources`, `keyStatus`: `.me`, `.verified`, `.unverified` (TOFU pin or none), `.keyChanged`, `.notSetUp` |
 | `leave(_:)` | direct principals only (`TEAM_MEMBER` with `teamIds`); the owner gets `OWNER_CANNOT_LEAVE`; a pending member may leave |
-| `rotateKeys(of:)` | manager+, §9.2; key-changed members go in `pendingUserIds`, except the owner (never) and, in a manager's rotation, other managers: then it stops with `securityKeyChanged` |
+| `rotateKeys(of:)` | manager+, §9.2; key-changed members go in `pendingUserIds`, except the owner (never) and, in a manager's rotation, other managers: then it stops with `securityKeyChanged`. Items that do not authenticate are carried with the same blob; `ROTATION_MISMATCH` re-reads the vault from cursor 0 |
 | `directoryMembers`, `directoryTeams` | cursor paged picker data |
 | `verifications()`, `startVerification(with:in:)`, `verificationFlow(for:)` | optional security code (§7) |
 
 Engine: after `rotatePendingVaults` (vaults with `rotationPending` where this user is an active
 owner or manager), `grantPendingMembers` grants every `pending` member with a key bundle to the key
-in this user's pin about them; without a pin it first stores a `tofu` pin (§7.6). Members whose
-pinned key changed are skipped. Opening this user's own grant checks the granter is an owner or
+in this user's pin about them; without a pin, on the server or remembered, it first stores a `tofu`
+pin (§7.6). Members whose pinned key changed are skipped. Opening this user's own grant checks the granter is an owner or
 manager and opens it with this user's pin about the granter (TOFU on first use). Pins open only
-under the label of their reported kind; a `verified` pin is never overwritten by a `tofu` one.
+under the label of their reported kind; a `verified` pin is never overwritten by a `tofu` one. The
+device remembers every pin it opened or wrote and chooses between it and the server's in the order of
+§7.5; only a person can forget one ("Forget security key…").
 
 ### Verification flow (`@MainActor @Observable`, `VerificationFlow`)
 
 One class for both roles (initiator = the one who started it). States: `incoming` (responder,
 `accept()` / `decline()`) → `waitingForOther` → `showCode(digits)` → `confirmCodesMatch()` ✱
-(re-fetches first; a changed round or nonce → `failed(.verificationRoundChanged)`) →
+(re-fetches first; a changed id, vault, person, key, commitment, round or nonce →
+`failed(.verificationRoundChanged)`) →
 `waitingForOtherConfirm` → `completed` (both pins `verified`). `codesDontMatch()` restarts the
-round; `cancel()` (initiator); `ended(status)` when declined, cancelled or expired. Copy: "Compare
+round; after a lost request or answer the flow continues from the server's status with the same nonce
+(§7.2); `cancel()` (initiator); `ended(status)` when declined, cancelled or expired. Copy: "Compare
 this code with <name> over a call or in person. Only continue if it matches exactly."
 
 ## Errors

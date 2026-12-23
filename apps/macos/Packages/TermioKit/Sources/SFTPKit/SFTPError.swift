@@ -79,5 +79,14 @@ public enum SFTPError: Error, Sendable, Equatable, CustomStringConvertible {
         }
     }
 
+    /// Removing a folder failed because something is in it. This version of SFTP has only the plain
+    /// failure for that; 18 is from a later one.
+    var meansNotEmpty: Bool {
+        switch self {
+        case .failure, .status(code: 18, message: _): true
+        default: false
+        }
+    }
+
     private static func suffix(_ msg: String) -> String { msg.isEmpty ? "" : ": \(msg)" }
 }

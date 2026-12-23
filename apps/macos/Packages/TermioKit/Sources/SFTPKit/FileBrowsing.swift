@@ -35,6 +35,11 @@ public enum RemotePath {
         return name.isEmpty ? "/" : name
     }
 
+    /// Whether a name from a listing stays inside its directory.
+    static func isPlainName(_ name: String) -> Bool {
+        !name.isEmpty && name != "." && name != ".." && !name.contains("/") && !name.contains("\0")
+    }
+
     /// Parent directory; `/` for `/` and for top-level entries.
     public static func parent(_ path: String) -> String {
         let normalized = normalize(path)

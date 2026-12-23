@@ -171,6 +171,7 @@ extension FakeServer {
     func rotateVault(_ caller: Caller, vaultId: String, _ body: APIRotateVaultRequest, proof: Data) throws -> APIRotateVaultResponse {
         var vault = try managedVault(vaultId, caller)
         try requireProof(caller, proof)
+        if let error = refusedRotations[vaultId] { throw error }
         guard body.fromKeyVersion == vault.keyVersion else { throw Self.fail(409, .keyVersionMismatch, keyVersion: vault.keyVersion) }
         guard body.keyVersion == body.fromKeyVersion + 1 else { throw Self.fail(400, .invalidGrant) }
         let grantees = body.grants.map(\.userId)

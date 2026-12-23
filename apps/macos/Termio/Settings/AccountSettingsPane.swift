@@ -1,5 +1,6 @@
 import APIKit
 import SwiftUI
+import SyncKit
 import TermioCore
 
 /// Settings › Account: sign in to sync, or the signed-in member and workspace, its devices
@@ -148,6 +149,19 @@ private struct SignedInAccountForm: View {
             Text("The recovery key unlocks your account on a new device when no other device is available.")
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
+            if let notice = account.recoveryKeyNotice {
+                HStack(alignment: .top, spacing: 10) {
+                    Image(systemName: "key.horizontal.fill").foregroundStyle(Palette.warning)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(HeldCopy.recoveryTitle(notice)).font(.body.weight(.medium))
+                        Text(HeldCopy.recoveryMessage(notice)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    }
+                    Spacer()
+                    if notice != .unconfirmed {
+                        Button("OK") { Task { await account.acknowledgeRecoveryKeyNotice() } }
+                    }
+                }
+            }
             HStack {
                 Spacer()
                 Button("Create a New Recovery Key\u{2026}") { confirmsRotation = true }
@@ -207,6 +221,7 @@ private struct DeviceRow: View {
     private var platformName: String {
         switch device.platform {
         case .macos: "macOS"
+        case .windows: "Windows"
         case .web: "Web"
         case .unknown: "Other"
         }
@@ -226,15 +241,25 @@ enum DeviceDates {
 private struct RotatedKeySheet: View {
     let account: AccountModel
 
+    private var isUnconfirmed: Bool { account.rotatedRecoveryKey?.isConfirmed == false }
+
+    private var message: String {
+        let save = "Save this one somewhere safe and offline; it is shown only once."
+        return isUnconfirmed
+            ? "We could not confirm the change. Keep both your previous recovery key and this one until this app confirms "
+                + "which one works. " + save
+            : "The previous key no longer works. " + save
+    }
+
     var body: some View {
         VStack(spacing: 14) {
             Text("Your new recovery key").font(Typo.emptyTitle).foregroundStyle(Palette.textPrimary)
-            Text("The previous key no longer works. Save this one somewhere safe and offline; it is shown only once.")
+            Text(message)
                 .font(Typo.body)
-                .foregroundStyle(Palette.textSecondary)
+                .foregroundStyle(isUnconfirmed ? Palette.warning : Palette.textSecondary)
                 .multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true)
-            if let key = account.rotatedRecoveryKey {
+            if let key = account.rotatedRecoveryKey?.recoveryKey {
                 RecoveryKeyGrid(recoveryKey: key)
                 RecoveryKeyActions(recoveryKey: key, account: account)
             }

@@ -63,7 +63,11 @@ import VaultCrypto
 
         device.api.ssoEmail = "second@example.com"
         try await device.signIn()
+        #expect(await device.session.state == .needsSwitchConfirmation)
+        #expect(try device.keyStore.loadAccountKey() != nil)
+        try await device.session.continueSwitch()
         #expect(await device.session.state == .needsKeySetup)
+        #expect(await device.session.pendingSwitch == nil)
         #expect(await device.session.user?.email == "second@example.com")
         #expect(try device.keyStore.loadAccountKey() == nil)
         #expect(try device.keyStore.loadDeviceKey() == nil)

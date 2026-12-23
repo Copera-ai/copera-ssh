@@ -53,20 +53,19 @@ public enum VaultRotation {
         public let grants: [VaultGrant]
     }
 
-    /// Re-seals one item under `newCipher` with a fresh nonce. The padded plaintext is byte
-    /// identical before and after.
+    /// Re-seals one item under `newCipher` with a fresh nonce. The plaintext is byte identical before
+    /// and after, also when it is not a valid item.
     public static func reseal(_ item: SealedItem, from oldCipher: ItemCipher, to newCipher: ItemCipher) throws -> SealedItem {
         try reseal(item, from: oldCipher, to: newCipher, nonce: AES.GCM.Nonce())
     }
 
     static func reseal(_ item: SealedItem, from oldCipher: ItemCipher, to newCipher: ItemCipher, nonce: AES.GCM.Nonce) throws -> SealedItem {
         guard oldCipher.vaultId == newCipher.vaultId else { throw VaultCryptoError.invalidInput("rotation across vaults") }
-        let padded = try oldCipher.openPadded(item)
-        return try newCipher.sealPadded(padded.data, itemId: item.id, nonce: nonce)
+        return try newCipher.sealBytes(oldCipher.openBytes(item).data, itemId: item.id, nonce: nonce)
     }
 
     /// Steps 2–4: generates VK' at `current.keyVersion + 1`, re-seals every live item and grants
-    /// every remaining recipient (include the owner). Fails on the first item that does not open.
+    /// every remaining recipient (include the owner). Fails on the first item that `current` did not seal.
     public static func rotate( // swiftlint:disable:this function_parameter_count
         vaultId: ObjectId, current: VaultKey, liveItems: [SealedItem], recipients: [Recipient],
         owner: IdentityKey, ownerId: ObjectId, using random: some RandomSource = SystemRandom()

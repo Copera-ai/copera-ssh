@@ -18,7 +18,9 @@ extension AccountModel {
     /// "Sign in to sync" (Local only, Settings, menus): shows the sign-in screen.
     func chooseSignIn() async {
         if mode == .localOnly {
-            migrateLocalOnReady = await LocalVaultMigration.hasContent(local)
+            let hasContent = await LocalVaultMigration.hasContent(local)
+            migrateLocalOnReady = hasContent
+            migrationJournal.update { $0.awaitsSignIn = hasContent }
             showsSignIn = true
         } else {
             mode = .account
@@ -60,7 +62,23 @@ extension AccountModel {
         cancelBrowserSignIn()
         if showsSignIn { showsSignIn = false } else { mode = .undecided }
         migrateLocalOnReady = false
+        migrationJournal.update { $0.signInCancelled() }
         error = nil
+    }
+
+    /// "Continue": the changes of the member before are deleted.
+    func continueSwitch() async {
+        guard let session else { return }
+        await perform {
+            try await session.continueSwitch()
+            migrationJournal.update { $0.cacheDeleted() }
+        }
+    }
+
+    /// "Cancel": back to the sign-in screen, with nothing deleted.
+    func cancelSwitch() async {
+        guard let session else { return }
+        await perform { try await session.cancelSwitch() }
     }
 
     #if DEBUG
@@ -98,6 +116,11 @@ extension AccountModel {
         busy = true
         do {
             try await session.signOut(force: force)
+            migrateLocalOnReady = false
+            migrationJournal.update {
+                $0.signInCancelled()
+                $0.cacheDeleted()
+            }
             busy = false
             unsyncedOnSignOut = nil
             switchesWorkspace = false
@@ -138,6 +161,14 @@ extension AccountModel {
     func rotateRecoveryKey() async {
         guard let session else { return }
         await perform { rotatedRecoveryKey = try await session.rotateRecoveryKey() }
+        await refreshHeld()
+    }
+
+    /// The user read how the change ended.
+    func acknowledgeRecoveryKeyNotice() async {
+        guard let repository else { recoveryKeyNotice = nil; return }
+        await perform { try await repository.acknowledgeRecoveryKeyNotice() }
+        await refreshHeld()
     }
 
     // MARK: Pairing (new device)
@@ -189,7 +220,7 @@ extension AccountModel {
         guard let session else { return }
         await perform {
             if let request = try await session.openPairingRequests().first { beginApproval(request) } else {
-                notice = "No device is waiting for approval. Start pairing on the new Mac first."
+                notice = .warning("No device is waiting for approval. Start pairing on the new Mac first.")
             }
         }
     }

@@ -141,7 +141,7 @@ struct CoperaOAuthHTTP: Sendable {
         request.httpBody = Data(FormEncoding.encode(form).utf8)
         do {
             // Credentials in the body must never follow a redirect to another endpoint.
-            let (data, response) = try await session.data(for: request, delegate: RefuseRedirects.shared)
+            let (data, response) = try await session.data(for: request, delegate: RequestGuard())
             guard let http = response as? HTTPURLResponse else { throw CoperaOAuthError.transport(operation: operation) }
             return (http.statusCode, data)
         } catch let error as URLError where error.code == .cancelled {
@@ -185,16 +185,6 @@ struct CoperaOAuthHTTP: Sendable {
             account: body.account.map { CoperaAccount(name: $0.name, email: $0.email, workspaceName: $0.workspaceName) }
         )
     }
-}
-
-/// Fails any redirect (the request then ends with the 3xx response).
-private final class RefuseRedirects: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
-    static let shared = RefuseRedirects()
-
-    func urlSession(
-        _ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
-        newRequest request: URLRequest
-    ) async -> URLRequest? { nil }
 }
 
 /// `application/x-www-form-urlencoded` with everything but RFC 3986 unreserved characters escaped.

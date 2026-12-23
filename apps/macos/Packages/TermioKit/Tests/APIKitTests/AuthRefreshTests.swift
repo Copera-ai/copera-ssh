@@ -76,6 +76,17 @@ extension AuthTokens {
         #expect(later.requests(path: "session").map(\.bearer) == ["b1"])
     }
 
+    @Test func signingOutDuringARefreshWins() async throws {
+        let store = InMemoryTokenStore(tokens("a1", "r1"))
+        let server = MockServer { request in
+            guard request.path == "/oauth/token" else { return apiError(request, status: 401, code: "UNAUTHORIZED") }
+            try store.clear()
+            return json(request, tokenJSON(access: "a2", refresh: "r2"))
+        }
+        await #expect(throws: APIClientError.notSignedIn) { try await server.client(store: store).currentSession() }
+        #expect(try store.load() == nil)
+    }
+
     @Test func concurrentRequestsShareOneRefresh() async throws {
         let server = MockServer { request in
             switch request.path {
@@ -213,7 +224,7 @@ extension AuthTokens {
         await #expect {
             try await client.currentSession()
         } throws: { error in
-            if case APIClientError.transport = error { return true }
+            if case APIClientError.unreachable = error { return true }
             return false
         }
     }

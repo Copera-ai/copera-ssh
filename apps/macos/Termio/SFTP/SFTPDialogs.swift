@@ -221,7 +221,8 @@ private struct SFTPNewFolderDialog: View {
     }
 }
 
-/// "Already exists": both sides' size and date, Overwrite / Skip / Keep both, "apply to all".
+/// "Already exists": both sides' size and date, Overwrite / Skip / Keep both, "apply to all". A file
+/// in the place of a folder is a question of its own: Skip is the default and it covers nothing else.
 private struct SFTPConflictDialog: View {
     let transfers: SFTPTransferCenter
     let pending: SFTPTransferCenter.PendingConflict
@@ -232,23 +233,31 @@ private struct SFTPConflictDialog: View {
         SFTPDialogShell(title: SFTPConflictCopy.title(info), onCancel: cancel) {
             Text(SFTPConflictCopy.message(info)).font(Typo.body).foregroundStyle(Palette.textSecondary)
             VStack(alignment: .leading, spacing: 8) {
-                side(info.direction == .upload ? "From this Mac" : "From the server", symbol: "arrow.right.circle.fill",
+                side(info.direction == .upload || info.direction == .localCopy ? "From this Mac" : "From the server", symbol: "arrow.right.circle.fill",
                      SFTPConflictCopy.detail(size: info.sourceSize, modified: info.sourceModified, isDirectory: info.sourceIsDirectory))
                 side("Already there", symbol: "doc.on.doc.fill",
                      SFTPConflictCopy.detail(size: info.existingSize, modified: info.existingModified, isDirectory: info.existingIsDirectory))
             }
             .padding(12)
             .background(RoundedRectangle(cornerRadius: Radius.card, style: .continuous).fill(Palette.hover))
-            Toggle("Do the same for every conflict in this session", isOn: $applyToAll)
-                .toggleStyle(.checkbox)
-                .font(Typo.caption)
-                .foregroundStyle(Palette.textSecondary)
+            if !info.replacesOtherKind {
+                Toggle("Do the same for every conflict in this session", isOn: $applyToAll)
+                    .toggleStyle(.checkbox)
+                    .font(Typo.caption)
+                    .foregroundStyle(Palette.textSecondary)
+            }
             HStack(spacing: 10) {
                 Button("Stop") { answer(.cancel) }.buttonStyle(AppButtonStyle(kind: .ghost)).keyboardShortcut(.cancelAction)
                 Spacer()
-                Button("Skip") { answer(.skip) }.buttonStyle(AppButtonStyle(kind: .secondary))
-                Button("Keep both") { answer(.keepBoth) }.buttonStyle(AppButtonStyle(kind: .secondary))
-                Button("Overwrite") { answer(.overwrite) }.buttonStyle(AppButtonStyle(kind: .primary)).keyboardShortcut(.defaultAction)
+                if info.replacesOtherKind {
+                    Button("Replace") { answer(.overwrite) }.buttonStyle(AppButtonStyle(kind: .danger))
+                    Button("Keep both") { answer(.keepBoth) }.buttonStyle(AppButtonStyle(kind: .secondary))
+                    Button("Skip") { answer(.skip) }.buttonStyle(AppButtonStyle(kind: .primary)).keyboardShortcut(.defaultAction)
+                } else {
+                    Button("Skip") { answer(.skip) }.buttonStyle(AppButtonStyle(kind: .secondary))
+                    Button("Keep both") { answer(.keepBoth) }.buttonStyle(AppButtonStyle(kind: .secondary))
+                    Button("Overwrite") { answer(.overwrite) }.buttonStyle(AppButtonStyle(kind: .primary)).keyboardShortcut(.defaultAction)
+                }
             }
             .padding(.top, 8)
         }

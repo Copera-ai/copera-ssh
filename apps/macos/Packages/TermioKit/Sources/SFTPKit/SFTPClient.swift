@@ -20,6 +20,12 @@ public actor SFTPClient {
     private var closeWaiters: [CheckedContinuation<Void, Never>] = []
     public private(set) var serverVersion: UInt32 = 0
     public private(set) var extensions: [SFTPExtension] = []
+    /// Whether this server's files can be replaced by renaming over them. Asked once.
+    var replacesByRename: Bool?
+    /// Whether the user's folder is on a drive, as on Windows. Asked once.
+    var startsInDrive: Bool?
+    /// What this server says of a folder when asked where it leads. Asked once.
+    var answerForFolder: UInt32?
     /// `limits@openssh.com`, when offered. Transfers clamp their chunk size to it.
     public private(set) var limits: SFTPLimits?
 

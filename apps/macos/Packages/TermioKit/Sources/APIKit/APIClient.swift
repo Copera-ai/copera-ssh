@@ -88,11 +88,13 @@ public final class APIClient: TermioAPI {
     private func execute(_ request: URLRequest) async throws -> Data {
         let data: Data
         let response: URLResponse
+        let watch = RequestGuard()
         do {
-            (data, response) = try await session.data(for: request)
+            (data, response) = try await session.data(for: request, delegate: watch)
         } catch let error as URLError {
             if error.code == .cancelled { throw CancellationError() }
-            throw APIClientError.transport(error.localizedDescription)
+            throw watch.neverReached(error)
+                ? APIClientError.unreachable(error.localizedDescription) : APIClientError.transport(error.localizedDescription)
         }
         guard let http = response as? HTTPURLResponse else {
             throw APIClientError.invalidResponse("non-HTTP response")

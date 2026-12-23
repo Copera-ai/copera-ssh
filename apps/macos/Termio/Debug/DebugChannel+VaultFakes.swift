@@ -14,7 +14,12 @@ import TermioCore
 ///     vfake incoming                     vault switcher with an incoming verification request
 ///     vfake waitingAccess | keyChanged   banners: pending member / granter's key changed
 ///     vfake ownerChanged [unknown]       notice "<name> is now the owner of <vault>"
-///     vfake rotation | waitingKey | readonly | orphaned | orphanedSheet | newVault
+///     vfake rotation | waitingKey | readonly | newVault
+///     vfake orphaned | orphanedSheet [refused]     changes kept from a lost vault / refused by the current one
+///     vfake unreadable | unreadableSheet            items that do not open
+///     vfake moveProblem [another|unknown|changed]   items of this Mac that did not reach the account
+///     vfake forget                       "Forget security key" confirmation
+///     vfake recoveryKey unconfirmed|newKeyWorks|previousKeyWorks|changedElsewhere
 ///     vfake status synced|syncing|offline|waitingKey|access|keyChanged|rolledBack|rotating|error [pending]
 ///     vfake reset                        clears everything and restores the account state
 ///
@@ -41,6 +46,7 @@ extension DebugChannelNSView {
 
     // A flat command table reads best as one switch; DEBUG-only plumbing.
     @MainActor
+    // swiftlint:disable:next cyclomatic_complexity
     private static func applyFake(_ command: String, _ rest: [String], vault: Vault, model: AppModel, account: AccountModel) {
         let data = SharingFakeData.self
         let me = data.me
@@ -86,10 +92,30 @@ extension DebugChannelNSView {
             account.vaultInfo[vault.id] = data.vault(vault, owner: "u-sam", role: .viewer, members: 3)
             account.statuses[vault.id] = VaultSyncStatus(phase: .synced, readOnly: true, lastSyncedAt: Date())
         case "orphaned", "orphanedSheet":
-            let gone = Vault(id: VaultID("0000000000000000000000aa") ?? .random(), name: "Old Staging", kind: .shared)
-            let items = model.snapshot.hosts.values.prefix(2).map(VaultItem.host) + model.snapshot.keys.values.prefix(1).map(VaultItem.key)
-            account.orphaned = [OrphanedChanges(vault: gone, items: items, lostAccess: true)]
-            if command == "orphanedSheet" { model.sharing.open(.orphaned(gone.id), account: account) }
+            let held = data.held(vault, refused: rest.first == "refused")
+            account.orphaned = [held]
+            if !held.lostAccess {
+                let count = held.changes.count
+                account.statuses[vault.id] = VaultSyncStatus(phase: .synced, pendingChanges: count, refusedChanges: count)
+            }
+            if command == "orphanedSheet" { model.sharing.open(.orphaned(held.vault.id), account: account) }
+        case "unreadable", "unreadableSheet":
+            account.unreadable[vault.id] = data.unreadable(vault)
+            account.statuses[vault.id] = VaultSyncStatus(phase: .synced, unreadableItems: 2)
+            if command == "unreadableSheet" { model.sharing.open(.unreadable(vault.id), account: account) }
+        case "forget":
+            if let member = data.members(ownerIsMe: true).first(where: \.canForgetKey) {
+                model.confirm = MembersSheet.forgetKey(of: member, in: vault.id, account: account)
+            }
+        case "recoveryKey":
+            account.recoveryKeyNotice = RecoveryKeyNotice(rawValue: rest.first ?? "") ?? .unconfirmed
+        case "moveProblem":
+            account.moveProblem = switch rest.first {
+            case "another": MoveProblem(question: .ofAnotherAccount)
+            case "unknown": MoveProblem(question: .ofUnknownAccount)
+            case "changed": MoveProblem(names: ["Team"], question: .vaultChanged)
+            default: MoveProblem(names: ["web-1", "db-2", "Staging", "deploy"])
+            }
         case "status":
             account.statuses[vault.id] = fakeStatus(rest)
         case "newVault":
@@ -162,6 +188,10 @@ extension DebugChannelNSView {
         account.members = [:]
         account.access = [:]
         account.orphaned = []
+        account.unreadable = [:]
+        account.recoveryKeyNotice = nil
+        account.moveProblem = nil
+        model.confirm = nil
         account.error = nil
         account.notice = nil
         if let restore = model.sharing.fakeRestore {

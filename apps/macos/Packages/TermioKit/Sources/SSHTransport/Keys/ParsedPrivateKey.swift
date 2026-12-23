@@ -41,7 +41,7 @@ public struct ParsedPrivateKey: Sendable {
     /// Imported file contents: text formats, or binary DER / openssh-key-v1.
     public static func parse(data: Data) throws(SSHKeyError) -> ParsedPrivateKey {
         do {
-            if let text = String(data: data, encoding: .utf8), text.contains("-----BEGIN ") || PPKKeyFormat.isPPK(text) {
+            if let text = text(of: data), text.contains("-----BEGIN ") || PPKKeyFormat.isPPK(text) {
                 return try parseText(text)
             }
             return try parseBinary([UInt8](data))
@@ -66,6 +66,17 @@ public struct ParsedPrivateKey: Sendable {
     }
 
     // MARK: - Detection
+
+    /// The file as text, by its byte order mark, else as UTF-8. nil when it is not text.
+    private static func text(of file: Data) -> String? {
+        let marks: [([UInt8], String.Encoding)] = [
+            ([0xEF, 0xBB, 0xBF], .utf8), ([0xFF, 0xFE], .utf16LittleEndian), ([0xFE, 0xFF], .utf16BigEndian),
+        ]
+        for (mark, encoding) in marks where file.starts(with: mark) {
+            return String(data: Data(file.dropFirst(mark.count)), encoding: encoding)
+        }
+        return String(data: file, encoding: .utf8)
+    }
 
     private static func parseText(_ text: String) throws -> ParsedPrivateKey {
         if PPKKeyFormat.isPPK(text) { return try ppk(PPKKeyFormat.parse(text)) }

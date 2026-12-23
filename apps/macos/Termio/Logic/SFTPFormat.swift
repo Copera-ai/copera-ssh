@@ -114,6 +114,10 @@ enum SFTPFormat {
             if row.skippedSymlinks > 0 {
                 text += " \u{00B7} \(row.skippedSymlinks) symlink\(row.skippedSymlinks == 1 ? "" : "s") skipped"
             }
+            if row.skippedOthers > 0 {
+                text += " \u{00B7} \(row.skippedOthers) other item\(row.skippedOthers == 1 ? "" : "s") skipped"
+            }
+            if row.renamed > 0 { text += " \u{00B7} \(row.renamed) renamed" }
             return text
         case .cancelled: return "Cancelled"
         case .skipped: return "Skipped (already there)"
@@ -151,6 +155,12 @@ struct SFTPTransferRow: Equatable, Identifiable, Sendable {
     var estimatedTimeRemaining: TimeInterval?
     /// Symbolic links a directory transfer left out (SFTPKit does not follow them).
     var skippedSymlinks = 0
+    /// Devices, pipes and items of unknown type it left out.
+    var skippedOthers = 0
+    /// Items that got another name, because this Mac or the server takes two names for one.
+    var renamed = 0
+    /// Which ones: `read → read 2`, one per line.
+    var renamedList = ""
 
     var fraction: Double {
         bytesTotal > 0 ? min(1, Double(bytesDone) / Double(bytesTotal)) : (state == .completed ? 1 : 0)
@@ -180,5 +190,9 @@ struct SFTPTransferRow: Equatable, Identifiable, Sendable {
         bytesPerSecond = progress.bytesPerSecond
         estimatedTimeRemaining = progress.estimatedTimeRemaining
         skippedSymlinks = progress.skippedSymlinkCount
+        skippedOthers = progress.skippedOthers.count
+        renamed = progress.renamed.count
+        renamedList = progress.renamed.prefix(20).map { "\($0.path) \u{2192} \($0.name)" }.joined(separator: "\n")
+            + (renamed > 20 ? "\nand \(renamed - 20) more" : "")
     }
 }

@@ -19,6 +19,7 @@ final class SharingUI {
         /// "Add people or teams…" over the workspace directory (back to Members when done).
         case addAccess(VaultID)
         case orphaned(VaultID)
+        case unreadable(VaultID)
     }
 
     var modal: Modal?
@@ -56,8 +57,6 @@ enum SharingCopy {
         }
     }
 
-    static func changes(_ count: Int) -> String { "\(count) change\(count == 1 ? "" : "s")" }
-
     static func people(_ count: Int) -> String { "\(count) \(count == 1 ? "person" : "people")" }
 
     /// docs/E2E-vaults.md §7.4.
@@ -72,6 +71,12 @@ enum SharingCopy {
     static func removeAccess(_ name: String) -> String {
         "\(name) will lose access to new changes. They may have kept copies of passwords and keys they could already "
             + "see \u{2014} rotate those credentials on your servers."
+    }
+
+    /// docs/E2E-vaults.md §7.5.
+    static func forgetKey(_ name: String) -> String {
+        "\(name)'s security key is not the one you accepted before. This should not happen, even when someone is removed and "
+            + "added again. Talk to \(name) before you continue."
     }
 
     static func ended(_ status: APIVerificationStatus) -> String {

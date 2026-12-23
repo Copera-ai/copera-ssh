@@ -40,6 +40,18 @@ struct KeyRobustnessTests {
         ]
     }
 
+    /// Some editors save text files as UTF-16, or put a byte order mark in front.
+    @Test(arguments: [
+        ([0xEF, 0xBB, 0xBF], String.Encoding.utf8), ([0xFF, 0xFE], .utf16LittleEndian), ([0xFE, 0xFF], .utf16BigEndian)
+    ] as [([UInt8], String.Encoding)])
+    func filesWithAByteOrderMarkAreRead(mark: [UInt8], encoding: String.Encoding) throws {
+        let key = try SSHPrivateKey.generate(.ed25519, comment: "r")
+        for text in try [key.openSSHText(), PPKTestBuilder.build(key, version: 3)] {
+            let file = try Data(mark) + #require(text.data(using: encoding))
+            #expect(try ParsedPrivateKey.parse(data: file).decrypt(passphrase: nil) == key)
+        }
+    }
+
     @Test func truncatedTextNeverCrashes() throws {
         for sample in try samples() {
             let characters = Array(sample)

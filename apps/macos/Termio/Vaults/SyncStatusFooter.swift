@@ -24,7 +24,7 @@ struct SyncStatusFooter: View {
                 .font(.system(size: 12, weight: .semibold))
                 .foregroundStyle(tint)
                 .frame(width: 16, height: 16)
-            Text(status.flatMap(AccountCopy.status) ?? "Synced")
+            Text(status.map { AccountCopy.status($0) ?? "Synced" } ?? "Syncing\u{2026}")
                 .font(Typo.caption)
                 .foregroundStyle(Palette.textSecondary)
                 .lineLimit(3)
@@ -62,10 +62,14 @@ struct SyncStatusFooter: View {
         .padding(.horizontal, 6)
     }
 
+    /// Refused changes or items that do not open: the vault is not "synced" until someone decides.
+    private var needsPerson: Bool { (status?.refusedChanges ?? 0) > 0 || (status?.unreadableItems ?? 0) > 0 }
+
     private var symbol: String {
         switch status?.phase {
-        case .none, .synced: status?.pendingChanges ?? 0 > 0 ? "arrow.up.circle" : "checkmark.icloud"
-        case .syncing, .rotating: "arrow.triangle.2.circlepath"
+        case .synced where needsPerson: "exclamationmark.triangle.fill"
+        case .synced: status?.isFullySynced == true ? "checkmark.icloud" : "arrow.up.circle"
+        case .none, .syncing, .rotating: "arrow.triangle.2.circlepath"
         case .offline: "icloud.slash"
         case .waitingForKey, .waitingForAccess: "key.slash"
         case .keyRolledBack, .granterKeyChanged, .error: "exclamationmark.triangle.fill"
@@ -74,8 +78,8 @@ struct SyncStatusFooter: View {
 
     private var tint: Color {
         switch status?.phase {
-        case .none, .synced: Palette.success
-        case .syncing, .rotating, .offline: Palette.textSecondary
+        case .synced: needsPerson ? Palette.warning : Palette.success
+        case .none, .syncing, .rotating, .offline: Palette.textSecondary
         case .waitingForKey, .waitingForAccess: Palette.accentHover
         case .keyRolledBack, .granterKeyChanged, .error: Palette.warning
         }

@@ -60,7 +60,9 @@ public final class VaultStore {
 
     public func reload() async {
         vaults = await repository.vaults()
-        guard let fresh = try? await repository.snapshot(of: currentVaultID) else { return }
+        let vault = currentVaultID
+        // The user may switch vaults meanwhile: what comes back is then of no use.
+        guard let fresh = try? await repository.snapshot(of: vault), vault == currentVaultID else { return }
         var merged = fresh
         for item in pending.values where item.vaultID == merged.vault.id {
             InMemoryVaultRepository.put(item, into: &merged)
@@ -110,16 +112,19 @@ public final class VaultStore {
     private func commit(_ id: ItemID) async {
         guard let item = pending[id] else { return }
         saveTasks[id] = nil
+        var failure: (any Error)?
         do {
             try await repository.save(item)
-            if pending[id] == item { pending[id] = nil }
-            saveStatus[id] = .saved
         } catch {
-            pending[id] = nil
-            saveStatus[id] = .idle
+            failure = error
             lastError = Self.describe(error)
-            await reload()
         }
+        // A newer edit made during the save has its own timer and stays pending.
+        if pending[id] == item {
+            pending[id] = nil
+            saveStatus[id] = failure == nil ? .saved : .idle
+        }
+        if failure != nil { await reload() }
     }
 
     public func remove(_ ids: [ItemID]) async {

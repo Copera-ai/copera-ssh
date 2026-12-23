@@ -34,12 +34,18 @@ public enum SyncError: Error, Equatable, Sendable {
     /// The re-fetched verification differs from the round or nonces the code was computed
     /// from: start over.
     case verificationRoundChanged
+    /// The server says the verification is complete, and this user has not compared the codes.
+    case verificationNotCompared
     /// The other side's nonce does not open its commitment (someone may be intercepting).
     case commitmentMismatch
     case pairingDenied
     case pairingExpired
     /// Rotation kept conflicting after retries.
     case rotationFailed
+    /// The recovery key was changed on another device at the same time: the new one was not made.
+    case recoveryKeyChangedElsewhere
+    /// The item does not fit in a sealed envelope (65,532 bytes of JSON).
+    case itemTooLarge
     /// An operation was called in a state that does not allow it.
     case invalidState(String)
 }
@@ -64,21 +70,38 @@ public struct VaultSyncStatus: Sendable, Equatable {
         /// The owner's app is rotating keys after a member left or was removed.
         case rotating
         case error(String)
+
+        /// The key is missing or not to be trusted: no pull, no writes.
+        var isBlocked: Bool {
+            switch self {
+            case .waitingForAccess, .granterKeyChanged, .keyRolledBack: true
+            default: false
+            }
+        }
     }
 
     public var phase: Phase
-    /// Local changes not yet accepted by the server.
+    /// Local changes the server does not have, ``refusedChanges`` included.
     public var pendingChanges: Int
+    /// Those that wait for a person: ``SyncedVaultRepository/orphanedChanges()``.
+    public var refusedChanges: Int
+    /// "N items in <vault> can't be read": ``SyncedVaultRepository/unreadableItems(of:)``.
+    public var unreadableItems: Int
     /// Viewer role, or a key state that forbids writes.
     public var readOnly: Bool
     public var lastSyncedAt: Date?
     /// The snapshot is the last accepted state before a newer key version: show it marked stale.
     public var showsStaleItems: Bool
 
+    /// The only state to show as "synced": nothing waits, and nothing was refused.
+    public var isFullySynced: Bool { phase == .synced && pendingChanges == 0 }
+
     public init(
         phase: Phase = .syncing, pendingChanges: Int = 0, readOnly: Bool = false, lastSyncedAt: Date? = nil,
-        showsStaleItems: Bool = false
+        showsStaleItems: Bool = false, refusedChanges: Int = 0, unreadableItems: Int = 0
     ) {
+        self.refusedChanges = refusedChanges
+        self.unreadableItems = unreadableItems
         self.showsStaleItems = showsStaleItems
         self.phase = phase
         self.pendingChanges = pendingChanges
@@ -96,7 +119,8 @@ public struct VaultMemberInfo: Sendable, Equatable, Identifiable {
         case verified
         /// My pin is `tofu` and matches, or I hold no pin yet: "Unverified" ("Verify…").
         case unverified
-        /// "<name>'s security key changed": my pin (either kind) no longer matches their key.
+        /// "<name>'s security key changed": the pin that counts (§7.5) does not match their key, or
+        /// must open and does not.
         case keyChanged
         /// No key bundle yet: "Not set up yet".
         case notSetUp
@@ -112,11 +136,15 @@ public struct VaultMemberInfo: Sendable, Equatable, Identifiable {
     /// Why they are a member (`[]` for an owner with no entry).
     public var sources: [APISource]
     public var keyStatus: KeyStatus
+    /// Their key is not the one this Mac remembers: offer "Forget security key…"
+    /// (``SyncedVaultRepository/forgetSecurityKey(of:in:)``), never as part of another action.
+    public var canForgetKey: Bool
 
     public init(
         userId: String, email: String, name: String, role: APIRole, state: APIMemberState = .active,
-        sources: [APISource] = [], keyStatus: KeyStatus
+        sources: [APISource] = [], keyStatus: KeyStatus, canForgetKey: Bool = false
     ) {
+        self.canForgetKey = canForgetKey
         self.userId = userId
         self.email = email
         self.name = name
@@ -124,24 +152,6 @@ public struct VaultMemberInfo: Sendable, Equatable, Identifiable {
         self.state = state
         self.sources = sources
         self.keyStatus = keyStatus
-    }
-}
-
-/// Local changes for a vault this user can no longer write to (`docs/E2E.md` §9.3):
-/// "You no longer have access to <vault>. N unsynced changes" with "Copy to another vault"
-/// or "Discard".
-public struct OrphanedChanges: Sendable, Equatable, Identifiable {
-    public var id: VaultID { vault.id }
-    public var vault: Vault
-    /// Decrypted items (nil entries: deletes that can no longer be applied are not listed).
-    public var items: [VaultItem]
-    /// `true` when the vault is gone; `false` when the server refused writes (viewer).
-    public var lostAccess: Bool
-
-    public init(vault: Vault, items: [VaultItem], lostAccess: Bool) {
-        self.vault = vault
-        self.items = items
-        self.lostAccess = lostAccess
     }
 }
 
@@ -154,6 +164,11 @@ public enum SyncNotification: Sendable, Equatable {
     /// Ownership was transferred or passed by succession (`owner-changed`).
     case ownerChanged(vaultId: String, ownerId: String)
     case statusChanged(VaultID)
+    /// "Some items could not be moved to <destination>. They are still in <source>." The changes the
+    /// destination refused are in ``SyncedVaultRepository/orphanedChanges()``.
+    case moveStopped(source: VaultID, destination: VaultID)
+    /// A change of the recovery key was settled: ``SyncedVaultRepository/recoveryKeyNotice()``.
+    case recoveryKey(RecoveryKeyNotice)
     /// The server ended the session (device removed, password changed elsewhere): sign in again.
     case signedOut
 }

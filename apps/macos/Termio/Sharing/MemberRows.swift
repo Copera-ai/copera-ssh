@@ -85,13 +85,14 @@ struct RoleMenu: View {
 }
 
 /// One resulting member: name, role, state, where the access comes from, key badge and actions
-/// (Verify…, Make owner…).
+/// (Verify…, Make owner…, Forget security key…).
 struct MemberRow: View {
     let member: VaultMemberInfo
     var canVerify: Bool
     var canMakeOwner: Bool
     var onVerify: () -> Void
     var onMakeOwner: () -> Void
+    var onForgetKey: () -> Void
 
     var body: some View {
         HStack(spacing: 12) {
@@ -156,13 +157,17 @@ struct MemberRow: View {
     }
 
     @ViewBuilder private var actions: some View {
-        if canVerify || canMakeOwner {
+        if canVerify || canMakeOwner || member.canForgetKey {
             Menu {
                 if canVerify {
                     Button(member.keyStatus == .verified ? "Verify again\u{2026}" : "Verify\u{2026}", action: onVerify)
                 }
                 if canMakeOwner {
                     Button("Make owner\u{2026}", action: onMakeOwner)
+                }
+                if member.canForgetKey {
+                    Divider()
+                    Button("Forget security key\u{2026}", role: .destructive, action: onForgetKey)
                 }
             } label: {
                 Image(systemName: "ellipsis.circle")

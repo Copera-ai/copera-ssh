@@ -101,6 +101,30 @@ import VaultCrypto
         #expect(!device.api.isSignedIn)
     }
 
+    @Test func setupGoesOnWhenItsAnswerWasLost() async throws {
+        let device = Harness.device(FakeServer(), email: "setup-lost@example.com")
+        try await device.signIn()
+        let confirmation = try await device.session.beginAccountSetup()
+        device.api.loseAnswer("putKeyBundle")
+        await #expect(throws: APIClientError.self) {
+            try await device.session.completeAccountSetup(confirmedGroups: Harness.groups(of: confirmation))
+        }
+        try await device.session.completeAccountSetup(confirmedGroups: Harness.groups(of: confirmation))
+        #expect(await device.session.state == .ready)
+    }
+
+    @Test func setupStopsWhenAnotherDeviceWasFaster() async throws {
+        let server = FakeServer()
+        let slow = Harness.device(server, email: "setup-slow@example.com")
+        try await slow.signIn()
+        let confirmation = try await slow.session.beginAccountSetup()
+        _ = try await Harness.account(server, email: "setup-slow@example.com")
+        await #expect(throws: APIError.self) {
+            try await slow.session.completeAccountSetup(confirmedGroups: Harness.groups(of: confirmation))
+        }
+        #expect(await slow.session.state == .needsDeviceApproval)
+    }
+
     @Test func recoveryKeyOnASecondDevice() async throws {
         let server = FakeServer()
         let (first, recoveryKey) = try await Harness.account(server, email: "recover@example.com")

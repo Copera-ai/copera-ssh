@@ -25,12 +25,15 @@ enum Argon2 {
     /// Upper bounds accepted from files, so a hostile key cannot exhaust memory or hang the app.
     static let maximumMemoryKiB = 1 << 20
     static let maximumPasses = 1000
+    /// Memory in KiB times passes: some seconds of work, and far above what PuTTY chooses by itself.
+    static let maximumCost = 1 << 22
 
     static func hash(password: [UInt8], salt: [UInt8], secret: [UInt8] = [], associatedData: [UInt8] = [],
                      parameters: Parameters) throws -> [UInt8] {
         let lanes = parameters.lanes
         guard (1 ... 255).contains(lanes), parameters.passes >= 1, parameters.passes <= maximumPasses,
               parameters.memoryKiB >= 8 * lanes, parameters.memoryKiB <= maximumMemoryKiB,
+              parameters.memoryKiB * parameters.passes <= maximumCost,
               parameters.tagLength >= 4, salt.count >= 8
         else { throw SSHKeyError.unsupportedPPKv3Encryption }
 

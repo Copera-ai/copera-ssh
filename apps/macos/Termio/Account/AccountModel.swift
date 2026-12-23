@@ -46,6 +46,8 @@ final class AccountModel {
 
     /// nil while restoring on launch.
     var state: AccountState?
+    /// In `.needsSwitchConfirmation`: what signing in as someone else would delete.
+    var pendingSwitch: AccountSwitch?
     /// The signed-in Copera member and workspace (kept after the grant dies, for "sign in again").
     var user: APISession?
     /// "Sign in with Copera" is waiting for the browser (the gate shows "Waiting for your browser").
@@ -54,12 +56,14 @@ final class AccountModel {
     var busy = false
     /// The last error, worded for the screen that caused it.
     var error: String?
-    /// Transient confirmation ("Copied", "Device removed").
-    var notice: String?
+    /// Transient confirmation ("Copied", "Device removed"), or a warning.
+    var notice: AccountNotice?
     /// The sign-in sheet is shown over Local only mode ("Sign in to sync").
     var showsSignIn = false
-    /// Local items are moved into the personal vault once the account is ready.
+    /// "Sign in to sync" was chosen with items on this Mac: they move once the account is ready.
     var migrateLocalOnReady = false
+    /// Items of this Mac that did not reach the account; they stay on this Mac.
+    var moveProblem: MoveProblem?
 
     // MARK: Setup, recovery, pairing
 
@@ -70,7 +74,9 @@ final class AccountModel {
     /// Trusted device answering a request.
     var pairingApproval: DevicePairingApprovalFlow.State?
     /// Settings › Account: the new recovery key after a rotation (shown once).
-    var rotatedRecoveryKey: String?
+    var rotatedRecoveryKey: RecoveryKeyChange?
+    /// A change of the recovery key whose answer was lost: not settled yet, or how it ended.
+    var recoveryKeyNotice: RecoveryKeyNotice?
     var devices: [APIDevice] = []
     /// `signOut` refused with N unsynced changes: ask before forcing.
     var unsyncedOnSignOut: Int?
@@ -93,10 +99,17 @@ final class AccountModel {
     var verifications = APIVerifications(incoming: [], outgoing: [])
     /// The verification on screen (mirrors `verificationFlow`).
     var verification: VerificationScreen?
+    /// Local changes that wait for a person, per vault.
     var orphaned: [OrphanedChanges] = []
+    /// Items that do not open on this Mac, per vault (vaults without any are absent).
+    var unreadable: [VaultID: [UnreadableItem]] = [:]
 
     // MARK: Private
 
+    /// Moves what is on this Mac into the account; nil while nobody is signed in.
+    @ObservationIgnored var localMove: LocalVaultMove?
+    @ObservationIgnored var isMoving = false
+    @ObservationIgnored var movesAgain = false
     @ObservationIgnored var requestFlow: DevicePairingRequestFlow?
     @ObservationIgnored var approvalFlow: DevicePairingApprovalFlow?
     @ObservationIgnored var verificationFlow: VerificationFlow?
@@ -147,6 +160,7 @@ final class AccountModel {
 
     /// What the window shows instead of the app (nil = the app).
     var gate: AccountGate? {
+        if state == .needsSwitchConfirmation { return .confirmSwitch }
         switch mode {
         case .undecided:
             if state == nil { return .loading }
@@ -158,6 +172,7 @@ final class AccountModel {
             switch state {
             case .none: return .loading
             case .signedOut: return .signIn
+            case .needsSwitchConfirmation: return .confirmSwitch
             case .needsKeySetup: return .recoveryKey
             case .needsDeviceApproval: return .approveDevice
             case .ready: return nil
@@ -186,9 +201,10 @@ final class AccountModel {
 
     private func apply(_ next: AccountState) async {
         let previous = state
+        pendingSwitch = await session?.pendingSwitch
         state = next
         user = await session?.user
-        if next != .signedOut, mode != .account { mode = .account }
+        if next != .signedOut, next != .needsSwitchConfirmation, mode != .account { mode = .account }
         if next == .ready { await attachRepository() }
         if previous == .ready, next != .ready { await detachRepository() }
         if next != .needsDeviceApproval { requestFlow = nil; if pairingRequest != .approved { pairingRequest = nil } }
@@ -206,7 +222,7 @@ final class AccountModel {
         await store?.start()
         listenToNotifications(repository)
         await refreshVaults()
-        if migrateLocalOnReady { await migrateLocalItems() }
+        await beginLocalMove(into: repository)
     }
 
     private func detachRepository() async {
@@ -214,6 +230,8 @@ final class AccountModel {
         notificationListener = nil
         repository = nil
         activeRepositoryID = nil
+        localMove = nil
+        moveProblem = nil
         statuses = [:]
         vaultInfo = [:]
         members = [:]
@@ -224,6 +242,8 @@ final class AccountModel {
         verificationFlow = nil
         verification = nil
         orphaned = []
+        unreadable = [:]
+        recoveryKeyNotice = nil
         await router.use(local)
         await store?.start()
     }
@@ -250,6 +270,8 @@ enum AccountGate: Equatable {
     /// First launch: sign in with Copera or use Local only.
     case welcome
     case signIn
+    /// Someone else signed in and changes of the member before them were not synced.
+    case confirmSwitch
     /// First device: show and confirm the recovery key.
     case recoveryKey
     /// New device: approve from another device or use the recovery key.

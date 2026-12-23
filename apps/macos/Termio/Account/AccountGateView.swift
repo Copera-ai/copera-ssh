@@ -31,6 +31,7 @@ struct AccountGateView: View {
             }
         case .welcome: WelcomeScreen(account: account)
         case .signIn: SignInScreen(account: account)
+        case .confirmSwitch: ConfirmSwitchScreen(account: account)
         case .recoveryKey: RecoveryKeySetupScreen(account: account)
         case .approveDevice: ApproveThisMacScreen(account: account)
         case .localStoreUnavailable: LocalStoreUnavailableScreen(account: account)
@@ -135,5 +136,27 @@ private struct SignInScreen: View {
             return "Your session in \(user.workspaceName) ended. Sign in as \(user.email) to pick up where you left off."
         }
         return "Use your Copera account. You choose the workspace in your browser."
+    }
+}
+
+// MARK: Another member signed in
+
+/// The member before left changes that were not synced (docs/E2E.md §5.5).
+private struct ConfirmSwitchScreen: View {
+    let account: AccountModel
+
+    var body: some View {
+        GateCard(
+            symbol: "exclamationmark.triangle",
+            title: "Changes would be lost",
+            message: account.pendingSwitch?.message ?? ""
+        ) {
+            AccountErrorLine(text: account.error)
+            Button { Task { await account.continueSwitch() } } label: { BusyLabel(title: "Continue", busy: account.busy) }
+                .buttonStyle(AppButtonStyle(kind: .danger, fullWidth: true))
+            Button("Cancel") { Task { await account.cancelSwitch() } }
+                .buttonStyle(AppButtonStyle(kind: .secondary, fullWidth: true))
+                .keyboardShortcut(.cancelAction)
+        }
     }
 }

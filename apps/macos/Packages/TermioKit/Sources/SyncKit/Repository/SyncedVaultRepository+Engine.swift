@@ -5,6 +5,10 @@ import VaultCrypto
 
 /// Scheduling state of the sync engine.
 struct EngineState {
+    /// A round may ask for another one. This many in a row, and the rest waits for the next event,
+    /// edit or timer.
+    static let maxPasses = 4
+
     var running = false
     var loop: Task<Void, Never>?
     var events: Task<Void, Never>?
@@ -12,9 +16,13 @@ struct EngineState {
     var wantsRefresh = false
     var wantsPush = false
     var dirty: Set<VaultID> = []
+    /// Rounds since something outside of them asked for one.
+    var passes = 0
     /// Earliest time the next network round may start (`Retry-After`, offline backoff).
     var notBefore: Date?
-    var offlineFailures = 0
+    /// `Retry-After`: unlike our own backoff, a new connection does not shorten it.
+    var wasToldToWait = false
+    var failures = 0
     /// Retry interval of the background timer.
     var interval: Duration = .seconds(30)
 }
@@ -43,12 +51,15 @@ extension SyncedVaultRepository {
         requestSync(refresh: true)
     }
 
-    /// Stops the engine (sign-out). Plaintext is dropped with the actor.
-    public func stop() {
+    /// Stops the engine (sign-out) and returns when nothing uses the keys or the cache any more.
+    /// Plaintext is dropped with the actor.
+    public func stop() async {
         engine.running = false
         engine.events?.cancel()
         engine.timer?.cancel()
         engine.loop?.cancel()
+        await acquireNetwork()
+        defer { releaseNetwork() }
         engine = EngineState()
         runtimes = [:]
         finishSubscribers()
@@ -56,6 +67,8 @@ extension SyncedVaultRepository {
 
     /// Runs a full sync now and returns when it is done (pull-to-refresh, tests, harness).
     public func syncNow() async {
+        // The running round may fail, and its wait is not for this request.
+        while let loop = engine.loop { await loop.value }
         engine.notBefore = nil
         requestSync(refresh: true)
         while let loop = engine.loop { await loop.value }
@@ -64,6 +77,7 @@ extension SyncedVaultRepository {
     func schedulePush() {
         guard engine.running else { return }
         engine.wantsPush = true
+        engine.passes = 0
         startLoopIfNeeded()
     }
 
@@ -72,6 +86,7 @@ extension SyncedVaultRepository {
         if refresh { engine.wantsRefresh = true }
         engine.dirty.formUnion(vaults)
         engine.wantsPush = true
+        engine.passes = 0
         startLoopIfNeeded()
     }
 
@@ -80,29 +95,25 @@ extension SyncedVaultRepository {
         engine.loop = Task { [weak self] in await self?.runLoop() }
     }
 
+    private var hasWork: Bool { engine.wantsRefresh || engine.wantsPush || !engine.dirty.isEmpty }
+
     private func runLoop() async {
-        defer { engine.loop = nil }
-        while engine.running, engine.wantsRefresh || engine.wantsPush || !engine.dirty.isEmpty {
+        await acquireNetwork()
+        defer {
+            releaseNetwork()
+            engine.loop = nil
+        }
+        while engine.running, hasWork, engine.passes < EngineState.maxPasses {
+            // Read once it is this round's turn: the one before it may have failed.
             if let notBefore = engine.notBefore, notBefore > Date() { return }
+            engine.passes += 1
             let refresh = engine.wantsRefresh
-            var dirty = engine.dirty
+            let dirty = engine.dirty
             engine.wantsRefresh = false
             engine.wantsPush = false
             engine.dirty = []
             do {
-                if refresh {
-                    try await refreshVaults()
-                    dirty.formUnion(runtimes.values.filter { !$0.removed }.map(\.id))
-                }
-                for vault in dirty.sorted(by: { $0.rawValue < $1.rawValue }) { try await pull(vault) }
-                try await pushOutbox()
-                try await rotatePendingVaults()
-                try await grantPendingMembers()
-                for vault in runtimes.keys where runtimes[vault]?.removed == false {
-                    if case .syncing = runtimes[vault]?.phase { setPhase(vault, .synced) }
-                    if case .offline = runtimes[vault]?.phase { setPhase(vault, .synced) }
-                }
-                engine.offlineFailures = 0
+                try await runPass(refresh: refresh, dirty: dirty)
             } catch {
                 handleEngineError(error)
                 return
@@ -110,30 +121,59 @@ extension SyncedVaultRepository {
         }
     }
 
-    /// Network errors mark every vault offline (the timer retries with backoff); a rejected
-    /// session stops the engine and tells the UI to sign in again.
-    private func handleEngineError(_ error: any Error) {
-        switch error {
-        case APIClientError.notSignedIn:
-            post(.signedOut)
-            engine.running = false
-        case let apiError as APIError where apiError.retryAfter != nil:
-            engine.notBefore = Date().addingTimeInterval(apiError.retryAfter ?? 5)
-            engine.wantsRefresh = true
-        case is APIError:
-            engine.wantsRefresh = true
-        default:
-            engine.offlineFailures += 1
-            let backoff = min(60.0, pow(2.0, Double(engine.offlineFailures)))
-            engine.notBefore = Date().addingTimeInterval(backoff)
-            engine.wantsRefresh = true
-            for vault in runtimes.keys where runtimes[vault]?.removed == false {
-                switch runtimes[vault]?.phase {
-                case .waitingForKey, .waitingForAccess, .granterKeyChanged, .keyRolledBack: break
-                default: setPhase(vault, .offline)
-                }
+    private func runPass(refresh: Bool, dirty: Set<VaultID>) async throws {
+        if refresh {
+            try await refreshVaults()
+            try await settleRecoveryKey()
+        }
+        for vault in activeVaults() where refresh || dirty.contains(vault) { try await pull(vault) }
+        try await pushOutbox()
+        try await rotatePendingVaults()
+        try await grantPendingMembers()
+        for vault in activeVaults() {
+            switch runtimes[vault]?.phase {
+            case .syncing, .offline: setPhase(vault, .synced)
+            default: break
             }
         }
+        engine.failures = 0
+    }
+
+    /// In a fixed order; a copy, because a round adds and removes vaults.
+    func activeVaults() -> [VaultID] {
+        runtimes.values.filter { !$0.removed }.map(\.id).sorted { $0.rawValue < $1.rawValue }
+    }
+
+    /// Every failure waits before the next round. A connection error marks the vaults offline, and
+    /// one of this app shows on them; a rejected session stops the engine and tells the UI to sign
+    /// in again.
+    private func handleEngineError(_ error: any Error) {
+        guard engine.running, !(error is CancellationError) else { return }
+        if case APIClientError.notSignedIn = error {
+            post(.signedOut)
+            engine.running = false
+            return
+        }
+        engine.wantsRefresh = true
+        engine.failures += 1
+        let retryAfter = (error as? APIError)?.retryAfter
+        let backoff = min(60, pow(2, Double(min(engine.failures, 10))))
+        engine.wasToldToWait = retryAfter != nil
+        engine.notBefore = Date().addingTimeInterval(retryAfter.map { max(1, $0) } ?? backoff)
+        let phase: VaultSyncStatus.Phase
+        switch error {
+        case is APIError: return // The server answered: this is not "offline".
+        case APIClientError.transport, APIClientError.unreachable, is CoperaOAuthError: phase = .offline
+        case is APIClientError, is SyncError: phase = .error(error.localizedDescription)
+        default: phase = .error("Something went wrong while syncing. It will be tried again.")
+        }
+        for vault in activeVaults() { showFailure(phase, of: vault) }
+    }
+
+    /// A vault that waits for its key, or that is blocked, goes on saying so.
+    func showFailure(_ phase: VaultSyncStatus.Phase, of vault: VaultID) {
+        guard let current = runtimes[vault]?.phase, !current.isBlocked, current != .waitingForKey else { return }
+        setPhase(vault, phase)
     }
 
     // MARK: SSE
@@ -141,8 +181,8 @@ extension SyncedVaultRepository {
     func handle(_ event: SyncEvent) {
         switch event {
         case .connected:
-            engine.notBefore = nil
-            engine.offlineFailures = 0
+            if !engine.wasToldToWait { engine.notBefore = nil }
+            engine.failures = 0
             requestSync(refresh: true)
         case .disconnected:
             break
@@ -166,76 +206,87 @@ extension SyncedVaultRepository {
 
     // MARK: Vault list
 
-    /// `GET /vaults`: new vaults are added and their grants opened, changed ones updated, and
-    /// vaults no longer listed are marked removed (their outbox entries become "no access").
-    func refreshVaults() async throws {
+    /// `GET /vaults`: opens new grants, and marks the vaults that are no longer listed as removed.
+    func refreshVaults(createPersonal: Bool = true) async throws {
         let list = try await api.vaults()
-        var listChanged = false
-        var seen: Set<VaultID> = []
-        for (index, info) in list.enumerated() {
-            guard let vault = Codec.vault(info) else { continue }
-            seen.insert(vault.id)
-            let existing = runtimes[vault.id].flatMap { $0.removed ? nil : $0 }
-            let needsOpen = existing.map {
-                $0.info.me.grant != info.me.grant || $0.info.me.state != info.me.state || $0.currentKey == nil
-            } ?? true
-            let block = needsOpen ? try await grantBlock(for: info) : nil
-            if var runtime = runtimes[vault.id], !runtime.removed {
-                if runtime.snapshot.vault != vault { listChanged = true }
-                runtime.info = info
-                runtime.snapshot.vault = vault
-                runtime.position = index
-                if needsOpen { acceptCurrentGrant(&runtime, block: block) }
-                runtimes[vault.id] = runtime
-            } else {
-                if runtimes[vault.id]?.removed == true { try cache.deleteVault(vault.id.rawValue) }
-                var runtime = VaultRuntime(
-                    info: info, cursor: 0, localMaxKeyVersion: 0, snapshot: .empty(vault), removed: false, position: index
-                )
-                acceptCurrentGrant(&runtime, block: block)
-                runtimes[vault.id] = runtime
-                listChanged = true
-            }
-            if let phase = runtimes[vault.id]?.phase, phase != existing?.phase { post(.statusChanged(vault.id)) }
-            persist(vault.id)
-            rebuildSnapshot(vault.id)
-        }
-        for (id, runtime) in runtimes where !runtime.removed && !seen.contains(id) {
-            markRemoved(id)
-            listChanged = true
-        }
-        if listChanged { notifyChange(nil) }
-        if !list.contains(where: { $0.kind == .personal && $0.ownerId == context.userId.string }) {
+        for (index, info) in list.enumerated() { try await updateVault(info, position: index) }
+        let listed = Set(list.map(\.id))
+        for vault in activeVaults() where !listed.contains(vault.rawValue) { try markRemoved(vault) }
+        // docs/E2E.md §4.3 step 6. Here and not in the setup, so an interrupted one repairs itself.
+        if createPersonal, !list.contains(where: { $0.kind == .personal && $0.ownerId == context.userId.string }) {
             try await createPersonalVault()
+            try await refreshVaults(createPersonal: false)
         }
     }
 
-    /// The user left or was removed: drop plaintext and cached items, keep the vault row (so
-    /// its outbox can still be decrypted for "Copy to another vault") until discarded.
-    func markRemoved(_ vault: VaultID) {
-        runtimes[vault]?.removed = true
-        runtimes[vault]?.phase = .error("removed")
-        let model = runtimes[vault]?.snapshot.vault ?? Vault(id: vault, name: "", kind: .shared)
-        runtimes[vault]?.snapshot = .empty(model)
-        try? cache.setOutboxState(vaultId: vault.rawValue, .noAccess)
-        try? cache.writer.write { db in
-            try db.execute(sql: "DELETE FROM items WHERE vaultId = ?", arguments: [vault.rawValue])
+    /// Applies one vault of the server, new or known. Its grant is opened when it changed, and as
+    /// long as the last try left the vault without its key.
+    func updateVault(_ info: APIVault, position: Int? = nil) async throws {
+        guard let model = Codec.vault(info) else { return }
+        let opens = runtimes[model.id].map { known in
+            known.removed || known.info.me.grant != info.me.grant || known.info.me.state != info.me.state || known.phase.isBlocked
+                || known.currentKey == nil || known.localMaxKeyVersion != info.me.grant?.keyVersion
+        } ?? true
+        let block = opens ? try await grantBlock(for: info) : nil
+        let known = runtimes[model.id]
+        // The key version accepted for this vault id holds in a new membership too (§6.4).
+        var runtime = try known ?? VaultRuntime(
+            info: info, cursor: 0, localMaxKeyVersion: cache.read { try $0.highestKeyVersion(vaultId: info.id) },
+            snapshot: .empty(model), removed: false, position: position ?? 0
+        )
+        let isNew = known == nil || runtime.removed
+        if runtime.removed {
+            // Its items are pulled again. The changes kept from before stay, with the keys that open
+            // them (§9.3).
+            runtime.removed = false
+            runtime.cursor = 0
+            runtime.phase = .syncing
         }
-        persist(vault)
+        runtime.info = info
+        runtime.position = position ?? runtime.position
+        runtime.snapshot.vault = model
+        if opens { try acceptCurrentGrant(&runtime, block: block) }
+        runtimes[model.id] = runtime
+        try cache.saveVault(record(of: runtime))
+        rebuildIfNeeded(model.id)
+        if isNew || known?.snapshot.vault != model { notifyChange(nil) }
+        if isNew || known?.phase != runtime.phase { post(.statusChanged(model.id)) }
+    }
+
+    /// The user left, was removed, or the vault was deleted: drops the plaintext and the cached
+    /// items. The vault and its keys stay only for changes that were not sent, so they can still be
+    /// read.
+    func markRemoved(_ vault: VaultID) throws {
+        guard var runtime = runtimes[vault] else { return }
+        runtime.removed = true
+        runtime.cursor = 0
+        let closed = try record(of: runtime)
+        var stopped: Set<StoppedMove> = []
+        let isKept = try cache.write { db in
+            try db.keepMoved(vaultId: closed.id)
+            stopped = try stopMoves(db.movesWaiting(for: closed.id), db: db)
+            return try db.closeVault(closed)
+        }
+        runtimes[vault] = isKept ? runtime : nil
+        rebuildSnapshot(vault)
+        show(stopped)
+        notifyChange(nil)
         post(.statusChanged(vault))
     }
 
-    /// §4.3 step 6 (also repairs a setup interrupted before it).
-    func createPersonalVault(name: String = "Personal") async throws {
-        let setup = try VaultSetup.create(owner: context.identityKey, ownerId: context.userId)
+    private func createPersonalVault() async throws {
         do {
-            _ = try await api.createVault(
-                APICreateVaultRequest(id: setup.vaultId.string, name: name, kind: .personal, grant: Codec.apiGrant(setup.grant)),
-                proof: context.accountKey.ownerProof
-            )
+            _ = try await createVault(name: "Personal", kind: .personal)
         } catch let error as APIError where error.code == .personalVaultExists {
-            return
+            // Another device was faster: it is in the next list.
         }
-        try await refreshVaults()
+    }
+
+    func createVault(name: String, kind: APIVaultKind) async throws -> APIVault {
+        let setup = try VaultSetup.create(owner: context.identityKey, ownerId: context.userId)
+        return try await api.createVault(
+            APICreateVaultRequest(id: setup.vaultId.string, name: name, kind: kind, grant: Codec.apiGrant(setup.grant)),
+            proof: context.accountKey.ownerProof
+        )
     }
 }

@@ -9,6 +9,10 @@ extension FakeServer {
     private func writableVault(_ id: String, _ caller: Caller) throws -> Vault {
         let vault = try activeVault(id, caller)
         guard vault.member(caller.userId)?.role.canWrite == true else { throw Self.fail(403, .readOnly) }
+        if let writeRefusal, refusedVault == nil || refusedVault == id {
+            guard acceptedBeforeRefusal > 0 else { throw writeRefusal }
+            acceptedBeforeRefusal -= 1
+        }
         return vault
     }
 
@@ -47,20 +51,25 @@ extension FakeServer {
         vaults[vaultId] = vault
         writeLog.append(WriteRecord(vaultId: vaultId, itemId: itemId, deleted: false))
         emitVault(vault)
-        return envelope
+        guard echoesJunk else { return envelope }
+        var echo = envelope
+        echo.blob = Self.unopenableBlob()
+        return echo
     }
 
     func deleteItem(_ caller: Caller, vaultId: String, itemId: String, baseRev: Int) throws -> APIItemEnvelope {
         var vault = try writableVault(vaultId, caller)
-        guard let current = vault.items[itemId] else { throw Self.fail(409, .versionConflict, rev: 0) }
-        guard baseRev == current.rev else {
+        // `baseRev` 0 of an id the server never saw leaves a tombstone (`docs/api.md`).
+        let current = vault.items[itemId]
+        let rev = current?.rev ?? 0
+        guard baseRev == rev else {
             versionConflicts += 1
-            throw Self.fail(409, .versionConflict, rev: current.rev)
+            throw Self.fail(409, .versionConflict, rev: rev)
         }
-        if current.deleted { return current }
+        if let current, current.deleted { return current }
         vault.changeSeq += 1
         let envelope = APIItemEnvelope(
-            id: itemId, vaultId: vaultId, rev: current.rev + 1, seq: vault.changeSeq, keyVersion: current.keyVersion,
+            id: itemId, vaultId: vaultId, rev: rev + 1, seq: vault.changeSeq, keyVersion: current?.keyVersion ?? vault.keyVersion,
             blob: nil, deleted: true, updatedAt: Self.date
         )
         vault.items[itemId] = envelope

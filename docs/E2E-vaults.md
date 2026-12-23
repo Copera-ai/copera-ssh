@@ -46,7 +46,7 @@ grant            = {userId: m, keyVersion, granterId: g, ephemeralPublicKey: E_p
 `ikm = ECDH(IK_m_priv, E_pub) ‖ ECDH(IK_m_priv, IK_g_pub)`, where `IK_g_pub` is **not** taken from
 the server but from its trust anchor:
 - `g == m` (own vault, or a granter's grant to itself): its own IK.
-- otherwise: the key in **its own pin for `g`** in this vault, of either kind (§7.5).
+- otherwise: the key in **its own pin for `g`** in this vault, of either kind, chosen as in §7.5.
   `untrusted-granter` when there is no pin for `g`, the pin does not open under the label of its
   kind or is malformed, `g` is not an owner or manager in the vault's member list, or the grant
   fails to authenticate with the pinned key; the vault is shown as "Waiting for access" and is
@@ -55,8 +55,8 @@ the server but from its trust anchor:
   primitive always reports `authentication`; `untrusted-granter` is produced by the trust-anchor
   layer.
 
-When `m` has no pin for `g` yet, it creates a `tofu` pin from `g`'s current `identityPublicKey`
-first (§7.6). Only a holder of `IK_g_priv` (or `IK_m_priv`) can build a grant that opens with a
+When `m` has no pin for `g` yet, neither on the server nor remembered (§7.5), it creates a `tofu` pin
+from `g`'s current `identityPublicKey` first (§7.6). Only a holder of `IK_g_priv` (or `IK_m_priv`) can build a grant that opens with a
 given pinned key, so the server cannot substitute a VK it knows once the pin exists. The context
 binds vault, member and version, so a grant cannot be replayed to another vault, member or
 `keyVersion`. The granter's role comes from the server's member list: a manager who was demoted or
@@ -83,6 +83,15 @@ resolve the trust anchor, open the grant, derive `itemKey`, and record `localMax
 `keyVersion < localMaxKeyVersion` → `stale-key-version`: do not use it, show "This vault's key
 was rolled back by the server" and do not write to the vault. A `pending` vault is shown as
 "Waiting for access" with the names of its owner and managers.
+
+`localMaxKeyVersion` belongs to the vault id, not to one membership. The client MUST keep it, together
+with the remembered pins (§7.5), when the vault leaves the list, when this user is removed or becomes
+`pending`, and when leftovers of the vault are discarded, and MUST apply it when the same id is listed
+again. Only a local wipe (§5.5) deletes it. Vault ids are never reused and `keyVersion` only grows, so
+a member who is removed and added back is never granted a lower version.
+
+The rolled-back state ends by itself when the server offers a grant with
+`keyVersion ≥ localMaxKeyVersion` that opens.
 
 ### 6.5 Access principals and members
 
@@ -116,7 +125,7 @@ member: pending (no grant)  ──granter device online──►  active (grant 
 Any device of an active owner or manager, during sync, for each `pending` member that has a key
 bundle (`identityPublicKey` non-null):
 1. If the vault has `rotationPending`, rotate first (§9.2).
-2. Take the member's key from the granter's own pin for that member; if there is none, create a
+2. Take the member's key from the granter's own pin for that member (§7.5); if there is none, create a
    `tofu` pin from the member's current `identityPublicKey` (§7.6). If the pin does not match the
    current key ("key changed", §7.5), skip the member.
 3. Build the §6.2 grant at the current `keyVersion` with `granterId = self` and
@@ -143,7 +152,14 @@ the initiator in the v1 "owner" role (`IK_o`, `nO`) and the responder in the "in
 | 4 | i | after seeing `nO`: `POST /verifications/:id/reveal {round, nonce: nI}`; server verifies the commitment | `revealed` |
 | 5 | both | compute and show the code; the two people compare it out of band (call, in person) | — |
 | 6 | both | "Codes match" → `POST /verifications/:id/confirm` ✱ `{round, pin}`: the caller's `verified` pin for the other | `completed` once both confirmed |
-| | | `round` binds each call to the round the caller read; the server rejects a call for another round. Each app MUST re-fetch the verification right before confirming and abort if its round or nonces differ from what it used for the code. | |
+| | | `round` binds each call to the round the caller read; the server rejects a call for another round. | |
+
+When a flow starts, each app fixes the verification id, the vault id, the initiator id and the
+responder id: the initiator from the person and vault it chose, the responder from the request its user
+accepted. The code, the commitment check and the pin MUST use these fixed values, never those of a
+later answer. Right before confirming, the app MUST fetch the verification again and abort if its id,
+vault, either person, either public key, the commitment, the round or either nonce differs from what
+it used for the code.
 
 ### 7.1 Commitment and code
 
@@ -157,8 +173,8 @@ code       = u32be(digest[0..4]) mod 10⁶, zero-padded to 6 digits, shown "482 
 by role (initiator key first), so no sorting is needed.
 
 - The initiator app verifies the commitment against `IK_i_pub` (from the verification, which MUST
-  equal the key in its pin for `i` if it has one) and `nI` before showing a code; mismatch →
-  `commitment`, abort.
+  equal the key in its pin for `i`, chosen as in §7.5, if it has one) and `nI` before showing a code;
+  mismatch → `commitment`, abort.
 - Each side uses **its own nonce from local memory**, never the server's echo of it.
 - The responder uses `IK_o_pub` from the verification (likewise checked against its pin for `o`);
   the initiator uses its own IK.
@@ -173,6 +189,12 @@ increments `round` and returns the verification to `pending`; the responder must
 with a fresh `nI`. The server MUST reject `respond` after `revealed`, a second `reveal`, and
 `accept` outside `pending`. Verifications expire 7 days after creation; a round in
 `accepted`/`responded`/`revealed` expires after 30 min (back to `pending`).
+
+A lost request or answer does not end a round. The app reads the verification again and continues from
+its status: if the server has not advanced (`accepted` for the initiator, `responded` for the
+responder), it sends **the same nonce** again, never a new one for the same round; if the server is at
+`revealed`, it checks the values it holds against the answer and shows the code. It restarts only when
+its own nonce for the round is gone.
 
 ### 7.3 Why 6 digits are enough here
 
@@ -190,12 +212,18 @@ Both apps show: "Compare this code with <name> over a call or in person. Only co
 matches exactly." A mismatch button ("Codes don't match") on either side calls `restart` and
 explains that someone may be intercepting the verification.
 
+A client MUST NOT say that a person is verified because the server reports `completed`. It says so
+only when its user confirmed the code of this round on this device, or when the pin that counts for
+that person (§7.5) is `verified`, opens and matches their published key. Otherwise the verification
+ends as failed.
+
 ### 7.5 Pins
 
 A pin is a record `(vault, pinner, subject)` holding
 `seal(wrapKey_pinner, L, vaultId ‖ subjectUserId, IK_subject_pub)` (94 B), at most one per
 record. New devices of the pinner recover their pins from the server (same wrapKey). The server
-can delete a pin but cannot forge one.
+can delete a pin or withhold it, but cannot forge one. A client therefore does not rely on the server
+to remember pins for it ("Remembered pins", below).
 
 | Kind | Label | Written |
 |---|---|---|
@@ -203,23 +231,51 @@ can delete a pin but cannot forge one.
 | `tofu` | `pin-tofu` (rev 2) | automatically, the first time the pinner needs the subject's key (§7.6) |
 
 - **The label carries the trust level**, not the server's `kind` field: a client opens a pin
-  with the label of the kind the server reports and shows the kind that opened. A pin that does
-  not open is treated as absent (it never falls back to the other label), so the server cannot
-  present a `tofu` pin as `verified`.
+  with the label of the kind the server reports and shows the kind that opened. It never falls back
+  to the other label, so the server cannot present a `tofu` pin as `verified`. A `tofu` pin that does
+  not open is treated as absent; a `verified` one that does not open is "key changed".
 - Before granting (§6.6) or rotating (§9.2), a granter MUST use the key from its pin for each
   member, never the server's current `identityPublicKey` for that user.
 - **Key changed.** If a pinned key no longer equals the user's published `identityPublicKey`, the
   client shows "<name>'s security key changed" and stops granting to them and accepting grants
   from them in that vault. A pin is never replaced automatically. It is replaced only by a
-  completed verification (`verified`), or reset when the member is removed and re-added (removal
-  deletes the pins about them, §9.1).
+  completed verification (`verified`), or after a person forgets it (below). Removing a member deletes
+  the pins about them on the server (§9.1) but not the remembered ones: a member who comes back with
+  the same key is trusted as before, and one who comes back with another key shows "key changed".
 - A client MUST NOT overwrite a `verified` pin with a `tofu` one; the server refuses that
   downgrade by its `kind` field (`400 VALIDATION_ERROR`).
 
+**Remembered pins.** A device keeps in its local cache the last pin it opened or wrote for each
+`(vault, subject)`, with its kind: the *remembered pin*. It MUST store it every time a pin opens and
+right after a successful `confirm`. The remembered pin outlives the vault leaving the list, the removal
+of the member and the removal of this user. Only the person ("Forget security key", below) or a local
+wipe (§5.5) deletes it.
+
+When a client needs a subject's key, it MUST decide in this order:
+
+1. The server returns a `verified` pin that does not open → key changed.
+2. The server returns a `verified` pin that opens → this is the pin, and it becomes the remembered one.
+3. There is a remembered pin → this is the pin, with its own kind, whatever the server returns (no
+   pin, or a `tofu` pin for the same or another key). The client writes no pin.
+4. The server returns a `tofu` pin that opens → this is the pin, and it becomes the remembered one.
+5. Otherwise → trust on first use (§7.6).
+
+The key of the pin chosen in steps 2 to 4 is then compared with the published `identityPublicKey`; a
+difference is "key changed". A client MUST NOT write a `tofu` pin, or replace the remembered one with
+it, while a remembered pin exists.
+
+**Forgetting a key.** The way out of "key changed" is a person's decision. The client offers "Forget
+security key…" on the member, never as part of another action, and says: "<name>'s security key is not
+the one you accepted before. This should not happen, even when someone is removed and added again.
+Talk to <name> before you continue." Confirming deletes the remembered pin on this device only; §7.6
+then applies, and the member shows as Unverified until a new verification. If the server still holds a
+pin that does not match, the member must also be removed and added again.
+
 ### 7.6 Trust on first use
 
-When a client needs a subject's key in a vault and holds no pin for it (a granter about to grant a
-`pending` member, a member opening a grant from a granter it has not pinned), it seals the
+When a client needs a subject's key in a vault and holds no pin for it, neither on the server nor
+remembered (§7.5), it uses the key on first sight. This is the case of a granter about to grant a
+`pending` member, or of a member opening a grant from a granter it has not pinned. It seals the
 subject's current `identityPublicKey` from the vault's member list as a `tofu` pin,
 `PUT /vaults/:id/pins/:subjectId` ✱ `{kind: "tofu", pin}`, and only then uses the key. The UI
 marks such members "Unverified" and offers "Verify…" (§7). Own identity is never pinned.
@@ -242,9 +298,11 @@ Rules for every kind:
 - **Unknown fields MUST be preserved**: clients decode into a map, overwrite the fields they
   edit, and re-encode the whole map. A conflict between a local edit and a newer server version
   is merged per top-level field (fields the local edit did not touch take the server's value),
-  unknown fields included.
+  unknown fields included. Preserved means the same JSON value: a number keeps every digit, also
+  beyond 2⁵³.
 - References (`parentId`, `keyId`, `jumpHostIds`) are item ids of the **same vault**.
-- Strings are free text unless stated; integers are JSON integers.
+- Strings are free text unless stated; integers are JSON integers. A field MUST NOT carry an integer
+  beyond ±(2⁵³ − 1), which common JSON parsers round; use a string.
 
 **`host`**
 
@@ -318,8 +376,39 @@ already accepted and cached before it learned of the newer version (read-only, m
 `stale-key-version` rule applies to item versions **received** after that point, so a rotation in
 progress never makes a vault look empty.
 
+**Unreadable items.** A live item at the vault's current `keyVersion` whose blob does not open under
+that key, or whose plaintext is not a valid item (§8.2, §8.3), is *unreadable*. It is not an error of
+the vault, and the cursor moves past it. (An item with a **higher** `keyVersion` is not unreadable: the
+rule above applies, and the cursor stays.) The client MUST keep its id, `rev` and blob in the cache.
+If it holds an earlier version that opened, it MUST keep that version too, with the key that opens it,
+across rotations. It shows "N items in <vault> can't be read" and offers, to those who can write:
+- "Restore the last readable version", when it has one: a normal write on top of the current `rev`;
+- "Delete": a tombstone (below).
+
+Both need a person's confirmation. A client MUST NOT delete, overwrite or restore an unreadable item by
+itself.
+
 Deleting an item writes a tombstone: `deleted: true`, `blob: null`; the server discards the
 ciphertext.
+
+An item that is moved in from outside the account (from "Local only" vaults) is never merged. When the
+account already has another version under its id, or deleted it, the account's state stays and the
+moved item gives way: it is added as a separate item with a new id. A known host that differs or was
+deleted is not added at all, so that a removed host key is not trusted again.
+
+### 8.5 Writes whose answer was lost
+
+A write that ended without an answer from the server may have been applied. Until a pull or a later
+answer settles it, the client MUST treat the item as possibly on the server:
+
+- It remembers, sealed, every version it sent without an answer. If a pull then returns an item whose
+  opened plaintext bytes equal one of them, that write succeeded: this version becomes the base of the
+  waiting change, as if the answer had arrived. (Compare plaintext, not blobs: a rotation re-seals the
+  same bytes.)
+- Deleting such an item locally MUST queue a tombstone, even if the item was new. With no known `rev`
+  it is sent with `baseRev: 0`. If the write had arrived, the answer is `409 VERSION_CONFLICT`, and the
+  client pulls and deletes at the current `rev`. If it had not, the tombstone also stops a late
+  arrival. If someone else has changed the item since, the usual rule applies: a local delete wins.
 
 ## 9. Rotation and membership changes
 
@@ -344,8 +433,11 @@ can also rotate at any time.
 
 1. Sync the vault to its current `changeSeq`.
 2. `VK' = 32 random bytes`, `kv' = keyVersion + 1`.
-3. For every live item: open the blob, re-seal the **same padded plaintext bytes** under
-   `itemKey(VK')` with a new nonce (no re-parsing, so unknown kinds and fields survive).
+3. For every live item: if its blob authenticates, re-seal the **same padded plaintext bytes** under
+   `itemKey(VK')` with a new nonce (no re-parsing, so unknown kinds and fields survive, and so does a
+   plaintext this client cannot read). If it does not authenticate, *carry* it: list the item with its
+   current `rev` as `baseRev` and **the same blob, byte for byte**. Carrying is automatic, so an
+   unreadable item never delays a rotation. It stays unreadable (§8.4).
 4. For every `active` member (including the granter): a new grant at `kv'` to the key in the
    granter's pin for that member (own IK for itself), `granterId = self`. Members whose pin shows
    "key changed" (§7.5) get no grant and are listed in `pendingUserIds`. The vault owner may
@@ -364,6 +456,9 @@ item, keeps tombstones (no blob), replaces grants, moves `pendingUserIds` to `pe
 `keyVersion = kv'`, clears `rotationPending`, and emits events to members. Two granters racing:
 `fromKeyVersion` makes one win; the other resyncs.
 
+A granter that gets `409 ROTATION_MISMATCH` MUST read the vault again from cursor 0 before it retries,
+so that its list covers every live item.
+
 ### 9.3 Other clients (mid-edit or offline outbox)
 
 A write sealed under the old version gets `409 KEY_VERSION_MISMATCH {keyVersion}`. The client:
@@ -373,6 +468,21 @@ under the new `itemKey`, and retries with the new `baseRev`. Outbox entries for 
 was removed from (`400 NOT_FOUND`) or is `pending` in (`403 PENDING_MEMBER`) are kept and shown:
 "You no longer have access to <vault>. N unsynced changes" with "Copy to another vault" (§10) or
 "Discard".
+
+**When the vault comes back.** Changes kept from an earlier membership MUST survive the vault being
+listed again, with the keys that open them. They are not sent by themselves: other people may have
+changed the same items, and the version they were based on is gone. The client keeps showing them and
+offers "Send to <vault>" (if the user can write there), "Copy to another vault" and "Discard". Sending
+shows which items have changed since; for each of them the person chooses whether to replace the
+current version.
+
+**Refused changes.** A write refused for another lasting reason (`READ_ONLY`, `LIMIT_EXCEEDED`,
+`VALIDATION_ERROR`, `PAYLOAD_TOO_LARGE`) is kept, counted and shown with its reason and the choices "Try
+again", "Copy to another vault" and "Discard". It is rebased by later pulls like a waiting change, so
+that trying again, or editing the item again, uses the current `rev`.
+
+A client MUST NOT drop a kept or refused change without a person's choice, and MUST NOT show the vault
+as fully synced while it holds one.
 
 ### 9.4 Limits and UI copy
 

@@ -1,23 +1,18 @@
 import APIKit
 import Foundation
+import GRDB
 import TermioCore
 import VaultCrypto
 
 extension SyncedVaultRepository {
-    /// Pulls `changes` from the vault's cursor until `hasMore` is false (`docs/E2E.md` §8.4,
-    /// plan §4.6). An item sealed under a newer key than ours stops the page there: the member
-    /// record is re-fetched once and its grant opened; if that does not help, the vault shows
-    /// "Waiting for new key" and the cursor stays before the item.
+    /// Pulls every change after the vault's cursor (`docs/E2E.md` §8.4). An item under a newer key
+    /// than ours stops it there: the member record is fetched once more and its grant opened, and if
+    /// that does not help the vault shows "Waiting for new key" with the cursor before the item.
     func pull(_ vault: VaultID) async throws {
-        guard let runtime = runtimes[vault], !runtime.removed, runtime.currentKey != nil else { return }
-        switch runtime.phase {
-        case .waitingForAccess, .granterKeyChanged, .keyRolledBack: return
-        case .waitingForKey: break
-        default: setPhase(vault, .syncing)
-        }
-        var refetchedGrant = false
-        while true {
-            guard let cursor = runtimes[vault]?.cursor else { return }
+        guard let runtime = runtimes[vault], !runtime.removed, runtime.currentKey != nil, !runtime.phase.isBlocked else { return }
+        if case .error = runtime.phase, !runtime.hasCurrentKey { return }
+        var refreshed = false
+        while let cursor = runtimes[vault]?.cursor {
             let page: APIChanges
             do {
                 page = try await api.changes(vaultId: vault.rawValue, cursor: cursor, limit: nil)
@@ -25,134 +20,117 @@ extension SyncedVaultRepository {
                 engine.wantsRefresh = true
                 return
             }
-            let needsNewerGrant = try apply(page, to: vault)
-            if needsNewerGrant {
-                if refetchedGrant {
+            switch runtimes[vault]?.phase {
+            case .error, .offline: setPhase(vault, .syncing)
+            case .synced where page.hasMore: setPhase(vault, .syncing) // Not for the usual page or none: that would only flicker.
+            default: break
+            }
+            if try apply(page, to: vault) {
+                if refreshed {
                     setPhase(vault, .waitingForKey)
                     return
                 }
-                refetchedGrant = true
+                refreshed = true
                 try await refreshVaultInfo(vault)
-                continue
+                if runtimes[vault]?.phase.isBlocked != false { return }
+            } else if !page.hasMore || (runtimes[vault]?.cursor ?? 0) <= cursor {
+                break
             }
-            if !page.hasMore { break }
         }
-        if case .waitingForKey = runtimes[vault]?.phase { setPhase(vault, .syncing) }
+        guard let runtime = runtimes[vault] else { return }
+        if !runtime.hasCurrentKey {
+            setPhase(vault, .waitingForKey) // Rotated, with nothing written since: this device cannot write either.
+        } else if runtime.phase == .waitingForKey {
+            setPhase(vault, .syncing)
+        }
     }
 
-    /// `GET /vaults/:id` and opens a newer grant if there is one (§6.4, §9.3).
+    /// One vault again, with a newer grant when there is one (§6.4, §9.3).
     func refreshVaultInfo(_ vault: VaultID) async throws {
-        let info = try await api.vault(id: vault.rawValue)
-        let block = try await grantBlock(for: info)
-        guard var runtime = runtimes[vault] else { return }
-        runtime.info = info
-        acceptCurrentGrant(&runtime, block: block)
-        runtimes[vault] = runtime
-        persist(vault)
-        rebuildSnapshot(vault)
+        try await updateVault(api.vault(id: vault.rawValue))
     }
 
-    /// Applies one page atomically (items, rebased outbox entries, cursor). Returns true when an
-    /// item needs a newer grant than this device holds.
-    func apply(_ page: APIChanges, to vault: VaultID) throws -> Bool { // swiftlint:disable:this cyclomatic_complexity
+    /// Applies a page at once: items, unsent edits rebased on them, cursor. A stale item is never
+    /// applied, and one that does not open is kept apart from the last version that did. Returns
+    /// true when one needs a newer grant than this device holds: the cursor stops before it. The
+    /// memory follows once the page is stored, so one that could not be is pulled again.
+    func apply(_ page: APIChanges, to vault: VaultID) throws -> Bool {
         guard let runtime = runtimes[vault] else { return false }
-        let objectId = try Codec.vaultObjectId(vault)
-        var records: [String: ItemRecord] = [:]
-        var order: [String] = []
-        var outbox: [String: OutboxRecord] = [:]
-        var removedOutbox: [Int64] = []
         var cursor = page.cursor
         var needsNewerGrant = false
-
-        for envelope in page.items {
-            guard let itemId = ItemID(string: envelope.id) else { continue }
-            let cached = try records[envelope.id] ?? cache.item(vaultId: vault.rawValue, itemId: envelope.id)
-            if let cached, cached.rev >= envelope.rev { continue }
-            var remote: ItemCodec.Document?
-            var blob: Data?
-            if !envelope.deleted {
-                guard let data = envelope.blob.flatMap({ Data(base64URL: $0) }) else { continue }
-                let readiness: KeyVersionPolicy.ItemReadiness
-                do {
-                    readiness = try KeyVersionPolicy.classifyItem(
-                        itemKeyVersion: envelope.keyVersion, vaultKeyVersion: runtime.info.keyVersion,
-                        localMaxKeyVersion: runtime.localMaxKeyVersion
-                    )
-                } catch {
-                    continue // stale-key-version: a removed member or a rolled-back server (§8.4)
-                }
-                guard readiness == .openable, let key = runtime.keys[envelope.keyVersion] else {
+        var changed = false
+        var hasReleased = false
+        try cache.write { db in
+            for envelope in page.items {
+                switch try apply(envelope, to: runtime, db: db) {
+                case .skipped: continue
+                case .applied: changed = true
+                case .needsNewerGrant:
                     needsNewerGrant = true
-                    cursor = max(runtime.cursor, envelope.seq - 1)
-                    break
+                    cursor = envelope.seq - 1
                 }
-                let cipher = ItemCipher(vaultId: objectId, vaultKey: key)
-                guard let document = try? ItemCodec.open(data, itemId: itemId, keyVersion: envelope.keyVersion, cipher: cipher) else {
-                    continue // does not authenticate: never applied
-                }
-                remote = document
-                blob = data
+                if needsNewerGrant { break }
             }
-            let record = ItemRecord(
-                vaultId: vault.rawValue, itemId: envelope.id, rev: envelope.rev, seq: envelope.seq,
-                keyVersion: envelope.keyVersion, blob: blob, deleted: envelope.deleted
-            )
-            if let entry = try outbox[envelope.id] ?? cache.outboxEntry(vaultId: vault.rawValue, itemId: envelope.id),
-               entry.state == .pending {
-                switch try rebase(entry, base: cached, remote: remote, remoteRev: envelope.rev, runtime: runtime, itemId: itemId) {
-                case let .keep(rebased): outbox[envelope.id] = rebased
-                case .drop:
-                    outbox[envelope.id] = nil
-                    if let id = entry.id { removedOutbox.append(id) }
-                }
-            }
-            if records[envelope.id] == nil { order.append(envelope.id) }
-            records[envelope.id] = record
+            hasReleased = try changed && db.releaseMoves()
+            cursor = max(runtime.cursor, cursor)
+            var advanced = runtime
+            advanced.cursor = cursor
+            if cursor > runtime.cursor { try record(of: advanced).save(db) }
         }
-
-        let newCursor = cursor > runtime.cursor ? cursor : nil
-        try cache.applyPage(
-            vaultId: vault.rawValue, items: order.compactMap { records[$0] }, outbox: Array(outbox.values),
-            removedOutbox: removedOutbox, cursor: newCursor
-        )
-        if let newCursor { runtimes[vault]?.cursor = newCursor }
-        if !records.isEmpty {
+        runtimes[vault]?.cursor = cursor
+        if hasReleased { requestSync() }
+        if changed {
             rebuildSnapshot(vault)
             notifyChange(vault)
+            post(.statusChanged(vault))
+        } else {
+            rebuildIfNeeded(vault)
         }
         return needsNewerGrant
     }
 
-    enum Rebase {
-        case keep(OutboxRecord)
-        case drop
+    private enum Applied { case skipped, applied, needsNewerGrant }
+
+    private func apply(_ envelope: APIItemEnvelope, to runtime: VaultRuntime, db: Database) throws -> Applied {
+        let vaultId = runtime.info.id
+        guard let itemId = ItemID(string: envelope.id) else { return .skipped }
+        let known = try db.item(vaultId: vaultId, itemId: envelope.id)
+        if let known, known.rev >= envelope.rev { return .skipped }
+        var received = ItemRecord(
+            vaultId: vaultId, itemId: envelope.id, rev: envelope.rev, seq: envelope.seq, keyVersion: envelope.keyVersion,
+            blob: nil, deleted: envelope.deleted
+        )
+        var remote: ItemCodec.Document?
+        if !envelope.deleted {
+            // Stale: from a removed member, or a server that went back in time (§8.4).
+            guard let readiness = try? KeyVersionPolicy.classifyItem(
+                itemKeyVersion: envelope.keyVersion, vaultKeyVersion: runtime.info.keyVersion,
+                localMaxKeyVersion: runtime.localMaxKeyVersion
+            ) else { return .skipped }
+            guard readiness == .openable, runtime.keys[envelope.keyVersion] != nil else { return .needsNewerGrant }
+            received.blob = envelope.blob.flatMap { Data(base64URL: $0) } ?? Data()
+            remote = ItemCodec.open(received.readable, itemId: itemId, vaultId: runtime.id, keys: runtime.keys)
+            if remote == nil {
+                received.unreadable = true
+                received.readableKeyVersion = known?.readable?.keyVersion
+                received.readableBlob = known?.readable?.blob
+            }
+        }
+        if let entry = try db.outboxEntry(vaultId: vaultId, itemId: envelope.id) {
+            let source = try wasSent(received, itemId: itemId, runtime: runtime, db: db) ? received : known
+            try rebase(entry, on: received, remote: remote, source: source, itemId: itemId, runtime: runtime, db: db)
+        }
+        try received.save(db)
+        // Settled: nothing sent before can still be applied over this version.
+        try db.deleteSent(vaultId: vaultId, itemId: envelope.id)
+        return .applied
     }
 
-    /// Rebases a pending local write onto a newer server version (per-field merge; the local
-    /// edit wins on the same field; a local edit revives a remote delete; a local delete stays a
-    /// delete). The result is re-sealed under the current key with the new `baseRev`.
-    func rebase( // swiftlint:disable:this function_parameter_count
-        _ entry: OutboxRecord, base: ItemRecord?, remote: ItemCodec.Document?, remoteRev: Int,
-        runtime: VaultRuntime, itemId: ItemID
-    ) throws -> Rebase {
-        let objectId = try Codec.vaultObjectId(runtime.id)
-        func open(_ blob: Data?, _ keyVersion: Int) -> ItemCodec.Document? {
-            guard let blob, let key = runtime.keys[keyVersion] else { return nil }
-            return try? ItemCodec.open(blob, itemId: itemId, keyVersion: keyVersion, cipher: ItemCipher(vaultId: objectId, vaultKey: key))
+    /// The server has a version this device sent and got no answer about (§8.5).
+    private func wasSent(_ received: ItemRecord, itemId: ItemID, runtime: VaultRuntime, db: Database) throws -> Bool {
+        guard !received.deleted, !received.unreadable, let version = received.readable else { return false }
+        return try db.sent(vaultId: received.vaultId, itemId: received.itemId).contains {
+            samePlaintext($0, version, itemId: itemId, runtime: runtime)
         }
-        var rebased = entry
-        rebased.baseRev = remoteRev
-        rebased.edits += 1
-        guard let local = open(entry.blob, entry.keyVersion) else {
-            if entry.blob != nil { return .keep(rebased) } // cannot open (key gone): keep as is
-            return remote == nil ? .drop : .keep(rebased)
-        }
-        let merged = remote.map { ItemMerge.merge(base: base?.deleted == false ? open(base?.blob, base?.keyVersion ?? 0) : nil, local: local, remote: $0) }
-            ?? local
-        if let remote, merged == remote { return .drop }
-        guard let key = runtime.currentKey else { return .keep(rebased) }
-        rebased.blob = try ItemCodec.seal(merged, itemId: itemId, cipher: ItemCipher(vaultId: objectId, vaultKey: key))
-        rebased.keyVersion = key.keyVersion
-        return .keep(rebased)
     }
 }

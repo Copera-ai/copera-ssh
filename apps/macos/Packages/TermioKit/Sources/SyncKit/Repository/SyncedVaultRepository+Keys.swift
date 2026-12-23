@@ -20,40 +20,56 @@ enum TagList {
 extension SyncedVaultRepository {
     // MARK: Grants (§6.2, §6.4)
 
-    /// §6.2: own IK for a self-grant, otherwise this user's cached pin about the granter (of
-    /// either kind, opened only under its own label). No pin → `untrustedGranter`.
-    func trustAnchor(for grant: APIVaultGrant, info: APIVault) throws -> VaultTrustAnchor {
-        if grant.granterId == context.userId.string { return .selfGranted }
-        guard let cached = cachedGranterPin(vaultId: info.id, granterId: grant.granterId) else {
-            throw VaultCryptoError.untrustedGranter
+    /// §6.2: own IK for a self-grant, otherwise the pin about the granter, opened only under its own
+    /// label. No pin → `untrustedGranter`.
+    private func openGrant(_ grant: APIVaultGrant, pin: PinRecord?, vaultId: String) throws -> VaultKey {
+        let anchor: VaultTrustAnchor
+        if grant.granterId == context.userId.string {
+            anchor = .selfGranted
+        } else {
+            guard let pin, let kind = Pin.Kind(rawValue: pin.kind) else { throw VaultCryptoError.untrustedGranter }
+            anchor = try .granterPin(pin.pin, kind: kind, granterId: Codec.objectId(grant.granterId), accountKey: context.accountKey)
         }
-        return try .granterPin(cached.pin, kind: cached.kind, granterId: Codec.objectId(grant.granterId), accountKey: context.accountKey)
-    }
-
-    func openGrant(_ grant: APIVaultGrant, info: APIVault) throws -> VaultKey {
-        try Codec.vaultGrant(grant).open(
-            vaultId: Codec.objectId(info.id), member: context.identityKey, memberId: context.userId,
-            trustAnchor: trustAnchor(for: grant, info: info)
+        return try Codec.vaultGrant(grant).open(
+            vaultId: Codec.objectId(vaultId), member: context.identityKey, memberId: context.userId, trustAnchor: anchor
         )
     }
 
+    /// The pin this device goes by for the granter now; nil for a self-grant.
+    private func rememberedPin(for grant: APIVaultGrant, vaultId: String) -> PinRecord? {
+        guard grant.granterId != context.userId.string else { return nil }
+        return try? rememberedPin(about: grant.granterId, vaultId: vaultId)
+    }
+
     /// Re-opens every grant kept in the cache (older key versions included, so cached envelopes
-    /// and outbox entries sealed under them still open after a restart).
+    /// and unsent changes sealed under them still open after a restart). Each opens with the pin it
+    /// was accepted with, whatever became of that pin since.
     func openCachedGrants(_ runtime: inout VaultRuntime) {
-        let grants = ((try? cache.grants(vaultId: runtime.info.id)) ?? []) + [runtime.info.me.grant].compactMap(\.self)
-        for grant in grants {
-            if let key = try? openGrant(grant, info: runtime.info) { runtime.keys[grant.keyVersion] = key }
+        let vaultId = runtime.info.id
+        for record in (try? cache.read { try $0.grants(vaultId: vaultId) }) ?? [] {
+            guard let grant = try? record.decodedGrant() else { continue }
+            let pin: PinRecord? = if let kind = record.pinKind, let pin = record.pin {
+                PinRecord(vaultId: vaultId, subjectId: grant.granterId, kind: kind, pin: pin)
+            } else {
+                rememberedPin(for: grant, vaultId: vaultId)
+            }
+            guard let key = try? openGrant(grant, pin: pin, vaultId: vaultId) else { continue }
+            runtime.keys[grant.keyVersion] = key
+            if record.pin == nil, let pin, let accepted = try? GrantRecord(grant, vaultId: vaultId, pin: pin) {
+                try? cache.write { try $0.saveGrant(accepted) } // An older app did not store it.
+            }
         }
         if runtime.info.me.state == .pending {
             runtime.phase = .waitingForAccess
-        } else if runtime.currentKey == nil {
-            classifyCurrentGrant(&runtime)
+        } else {
+            // Without its key, the refresh opens the grant again and says what is wrong with it.
+            runtime.phase = runtime.currentKey == nil ? .syncing : .offline
         }
     }
 
-    /// Opens the member's current grant and applies the `localMaxKeyVersion` rule. Sets the
-    /// phase for every failure the UI must show. `block` comes from ``grantBlock(for:)``.
-    func acceptCurrentGrant(_ runtime: inout VaultRuntime, block: VaultSyncStatus.Phase? = nil) {
+    /// Opens the member's current grant and applies the `localMaxKeyVersion` rule. Every failure
+    /// becomes the phase the UI must show. `block` comes from ``grantBlock(for:)``.
+    func acceptCurrentGrant(_ runtime: inout VaultRuntime, block: VaultSyncStatus.Phase? = nil) throws {
         if runtime.info.me.state == .pending {
             runtime.phase = .waitingForAccess
             return
@@ -66,9 +82,10 @@ extension SyncedVaultRepository {
             runtime.phase = .waitingForKey
             return
         }
+        let pin = rememberedPin(for: grant, vaultId: runtime.info.id)
         let key: VaultKey
         do {
-            key = try openGrant(grant, info: runtime.info)
+            key = try openGrant(grant, pin: pin, vaultId: runtime.info.id)
         } catch VaultCryptoError.untrustedGranter {
             runtime.phase = .granterKeyChanged(userId: grant.granterId)
             return
@@ -76,46 +93,27 @@ extension SyncedVaultRepository {
             runtime.phase = .error("The vault key does not open.")
             return
         }
-        do {
-            runtime.localMaxKeyVersion = try KeyVersionPolicy.acceptGrant(
-                keyVersion: grant.keyVersion, localMaxKeyVersion: runtime.localMaxKeyVersion
-            )
-        } catch {
+        guard let highest = try? KeyVersionPolicy.acceptGrant(
+            keyVersion: grant.keyVersion, localMaxKeyVersion: runtime.localMaxKeyVersion
+        ) else {
             runtime.phase = .keyRolledBack
             return
         }
+        let record = try GrantRecord(grant, vaultId: runtime.info.id, pin: pin)
+        try cache.write { try $0.saveGrant(record) }
+        runtime.localMaxKeyVersion = highest
         runtime.keys[grant.keyVersion] = key
-        try? cache.saveGrant(grant, vaultId: runtime.info.id)
         switch runtime.phase {
-        case .waitingForAccess, .granterKeyChanged, .waitingForKey, .error: runtime.phase = .syncing
-        default: break
+        case .synced, .offline, .rotating: break
+        default: runtime.phase = .syncing
         }
     }
 
-    /// Offline variant: only sets the phase from the cached grant without persisting anything.
-    private func classifyCurrentGrant(_ runtime: inout VaultRuntime) {
-        guard let grant = runtime.info.me.grant else { return }
-        do {
-            _ = try openGrant(grant, info: runtime.info)
-        } catch VaultCryptoError.untrustedGranter {
-            runtime.phase = .granterKeyChanged(userId: grant.granterId)
-        } catch {
-            runtime.phase = .error("The vault key does not open.")
-        }
-    }
-
-    /// Persists a vault's server info, cursor and `localMaxKeyVersion`.
-    func persist(_ vault: VaultID) {
-        guard let runtime = runtimes[vault], let info = try? JSONEncoder().encode(runtime.info) else { return }
-        try? cache.saveVault(VaultRecord(
-            id: vault.rawValue, info: info, cursor: runtime.cursor, localMaxKeyVersion: runtime.localMaxKeyVersion,
-            removed: runtime.removed, position: runtime.position
-        ))
-    }
-
-    /// The current vault key, for sharing flows (owner grants it to a new member).
-    func currentVaultKey(_ vault: VaultID) throws -> VaultKey {
-        guard let key = runtimes[vault]?.currentKey else { throw SyncError.vaultKeyUnavailable(vault) }
-        return key
+    /// What the cache stores about a vault besides its items.
+    func record(of runtime: VaultRuntime) throws -> VaultRecord {
+        try VaultRecord(
+            id: runtime.info.id, info: JSONEncoder().encode(runtime.info), cursor: runtime.cursor,
+            localMaxKeyVersion: runtime.localMaxKeyVersion, removed: runtime.removed, position: runtime.position
+        )
     }
 }

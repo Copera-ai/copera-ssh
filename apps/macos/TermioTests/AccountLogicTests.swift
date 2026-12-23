@@ -13,20 +13,18 @@ import Testing
         let child = HostGroup(vaultID: local.id, name: "Web", parentID: parent.id)
         let host = Host(vaultID: local.id, address: "192.0.2.55", keyID: key.id, parentID: child.id, tags: ["web"])
         for item in [VaultItem.key(key), .group(parent), .group(child), .host(host)] { try await source.save(item) }
-        try await source.addTag("web", in: local.id)
 
         let synced = Vault(id: .random(), name: "Personal", kind: .personal)
         let destination = InMemoryVaultRepository(vaults: [synced])
-        let count = try await LocalVaultMigration.copy(local.id, from: source, to: destination, vault: synced.id)
-
-        #expect(count == 4)
+        let items = try await LocalVaultMigration.items(from: source.snapshot(of: local.id), into: synced.id)
+        #expect(items.count == 4)
+        for item in items { try await destination.save(item) }
         let result = try await destination.snapshot(of: synced.id)
         let moved = try #require(result.hosts[host.id])
         #expect(moved.vaultID == synced.id)
         #expect(moved.keyID == key.id)
         #expect(moved.parentID == child.id)
         #expect(result.groups[child.id]?.parentID == parent.id)
-        #expect(result.tags.contains("web"))
     }
 
     @Test func dropsDanglingReferencesAndOrdersParentsFirst() {
@@ -81,6 +79,31 @@ import Testing
         #expect(AccountCopy.describe(LocalVaultError.keyMissing) == LocalVaultError.keyMissing.localizedDescription)
         #expect(!AccountCopy.describe(SyncError.waitingForKey(.random())).contains("SyncError"))
         #expect(AccountCopy.describe(CocoaError(.fileNoSuchFile)) == "Something went wrong. Try again.")
+    }
+
+    @Test func aVaultIsSyncedOnlyWhenNothingWaits() {
+        #expect(AccountCopy.status(VaultSyncStatus(phase: .synced)) == nil)
+        #expect(AccountCopy.status(VaultSyncStatus(phase: .synced, pendingChanges: 1)) == "1 change waiting to sync")
+        #expect(AccountCopy.status(VaultSyncStatus(phase: .synced, pendingChanges: 2, refusedChanges: 2)) == "2 changes not saved to this vault")
+        #expect(AccountCopy.status(VaultSyncStatus(phase: .synced, unreadableItems: 1)) == "1 item can't be read")
+        // A refused change does not go out by itself, so nothing promises that it will.
+        #expect(AccountCopy.status(VaultSyncStatus(phase: .offline, pendingChanges: 3, refusedChanges: 2)) == "Offline \u{2014} 1 change will sync later")
+        #expect(AccountCopy.status(VaultSyncStatus(phase: .offline, pendingChanges: 2, refusedChanges: 2))
+            == "Offline \u{2014} 2 changes not saved to this vault")
+    }
+
+    @Test func heldChangesSayWhatCanBeDone() {
+        let vault = Vault(id: .random(), name: "Staging", kind: .shared)
+        func held(_ reasons: [OrphanReason], lostAccess: Bool = false, canSend: Bool) -> OrphanedChanges {
+            let changes = reasons.enumerated().map { OrphanedChange(id: .init(isKept: false, rowId: Int64($0.offset)), reason: $0.element, item: nil) }
+            return OrphanedChanges(vault: vault, changes: changes, lostAccess: lostAccess, canSend: canSend)
+        }
+        #expect(HeldCopy.bannerTitle(held([.invalid], canSend: true)) == "1 change could not be saved to Staging")
+        #expect(HeldCopy.sendTitle(held([.invalid, .limitExceeded], canSend: true)) == "Try again")
+        #expect(HeldCopy.sendTitle(held([.invalid, .earlierAccess], canSend: true)) == "Send to Staging")
+        #expect(HeldCopy.bannerMessage(held([.lostAccess], lostAccess: true, canSend: false)).contains("no longer have access"))
+        #expect(HeldCopy.bannerMessage(held([.readOnly], canSend: false)).contains("only view"))
+        #expect(!HeldCopy.bannerMessage(held([.readOnly], canSend: true)).contains("only view"))
     }
 
     @Test func splitsRecoveryKeyGroups() {

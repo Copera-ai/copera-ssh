@@ -16,11 +16,12 @@ extension FakeSFTPServer {
     // MARK: path requests
 
     private func pathOp(_ type: UInt8, id: UInt32, reader: inout ByteReader) throws -> [UInt8] {
-        let path = resolve(try reader.string())
+        let path = locate(try reader.string())
         try check(path)
         switch type {
         case FXP.realpath:
-            return reply(FXP.name, id) { $0.u32(1); $0.string(path); $0.string(path); $0.attrs(SFTPAttributes()) }
+            let full = config.pathPrefix + path
+            return reply(FXP.name, id) { $0.u32(1); $0.string(full); $0.string(full); $0.attrs(SFTPAttributes()) }
         case FXP.stat, FXP.lstat:
             return try statReply(path, id: id, follow: type == FXP.stat)
         case FXP.setstat:
@@ -35,12 +36,15 @@ extension FakeSFTPServer {
             }
             return status(id, 0)
         case FXP.remove, FXP.rmdir:
+            if type == FXP.rmdir, let code = config.failRmdir[path] { throw FakeError.status(code, "") }
             try removeNode(path, directory: type == FXP.rmdir)
             return status(id, 0)
         case FXP.rename:
-            try move(path, to: resolve(try reader.string()), replace: false)
+            try move(path, to: locate(try reader.string()), replace: false)
             return status(id, 0)
         case FXP.readlink:
+            if node(path)?.isJunction == true { throw FakeError.status(config.readlinkOfJunction, "") }
+            if node(path)?.kind == .directory { throw FakeError.status(config.readlinkOfFolder, "") }
             guard let target = node(path)?.target else { throw FakeError.status(2, "not a link") }
             return reply(FXP.name, id) { $0.u32(1); $0.string(target); $0.string(target); $0.attrs(SFTPAttributes()) }
         case FXP.symlink:
@@ -57,16 +61,19 @@ extension FakeSFTPServer {
             state.nodes[follow ? followed(path, in: state.nodes) : path]
         }
         guard let found else { throw FakeError.status(2, "no such file") }
-        return reply(FXP.attrs, id) { $0.attrs(attrs(of: found)) }
+        return reply(FXP.attrs, id) { $0.attrs(attrs(of: found, at: path)) }
     }
 
     func mutate(_ body: (inout [String: Node]) throws -> Void) throws {
         try state.withLock { try body(&$0.nodes) }
     }
 
+    /// Like a server whose user is not root: a file cannot be given to someone else.
     private func setAttributes(_ path: String, _ attrs: SFTPAttributes) throws {
+        if attrs.mtime != nil, config.refusesTimes { throw FakeError.status(3, "times") }
         try mutate { nodes in
             guard var node = nodes[path] else { throw FakeError.status(2, "no such file") }
+            if let uid = attrs.uid, uid != node.uid { throw FakeError.status(3, "owner") }
             if let perms = attrs.permissions { node.mode = (node.mode & FileMode.typeMask) | (perms & 0o7777) }
             if let mtime = attrs.mtime { node.mtime = mtime }
             if let size = attrs.size { node.data = Array(node.data.prefix(Int(size))) }
@@ -79,9 +86,9 @@ extension FakeSFTPServer {
         try mutate { nodes in
             guard let node = nodes[path] else { throw FakeError.status(2, "no such file") }
             if directory {
-                guard node.kind == .directory else { throw FakeError.status(4, "not a directory") }
+                guard node.kind == .directory || node.isJunction else { throw FakeError.status(4, "not a directory") }
                 guard !nodes.keys.contains(where: { $0.hasPrefix(path + "/") }) else { throw FakeError.status(4, "not empty") }
-            } else if node.kind == .directory {
+            } else if node.kind == .directory || node.isJunction {
                 throw FakeError.status(4, "is a directory")
             }
             nodes[path] = nil
@@ -103,7 +110,7 @@ extension FakeSFTPServer {
 
     private func handleOp(_ type: UInt8, id: UInt32, reader: inout ByteReader) throws -> [UInt8]? {
         if type == FXP.open { return try open(id: id, reader: &reader) }
-        if type == FXP.opendir { return try openDirectory(id: id, path: resolve(try reader.string())) }
+        if type == FXP.opendir { return try openDirectory(id: id, path: locate(try reader.string())) }
         let key = String(bytes: try reader.bytes(), encoding: .utf8) ?? ""
         guard let handle = state.withLock({ $0.handles[key] }) else { throw FakeError.status(4, "bad handle") }
         switch (type, handle) {
@@ -136,13 +143,14 @@ extension FakeSFTPServer {
     }
 
     private func open(id: UInt32, reader: inout ByteReader) throws -> [UInt8] {
-        let path = resolve(try reader.string())
+        let path = locate(try reader.string())
         try check(path)
         let flags = SFTPOpenFlags(rawValue: try reader.u32())
         let attrs = try reader.attrs()
         try mutate { nodes in
             let target = followed(path, in: nodes)
             if var node = nodes[target] {
+                if flags.contains(.write), node.mode & 0o200 == 0 { throw FakeError.status(3, "read only") }
                 guard node.kind == .file else { throw FakeError.status(4, "not a file") }
                 if flags.contains(.exclusive) { throw FakeError.status(4, "exists") }
                 if flags.contains(.truncate) { node.data = [] }
@@ -167,7 +175,7 @@ extension FakeSFTPServer {
             return [".", ".."] + children.map { String($0.dropFirst(prefix.count)) }.sorted()
         }
         guard let names else { throw FakeError.status(2, "not a directory") }
-        let key = newHandle(.directory(names: names.map { RemotePath.join(path, $0) }, cursor: 0))
+        let key = newHandle(.directory(names: (names + config.extraNames).map { RemotePath.join(path, $0) }, cursor: 0))
         return reply(FXP.handle, id) { $0.string(key) }
     }
 
@@ -180,11 +188,11 @@ extension FakeSFTPServer {
         return reply(FXP.name, id) { writer in
             writer.u32(UInt32(batch.count))
             for path in batch {
-                let name = RemotePath.lastComponent(path)
-                let node = nodes[RemotePath.normalize(path)] ?? Node(kind: .directory, mode: 0o040755)
+                let name = config.extraNames.first { path.hasSuffix("/" + $0) } ?? RemotePath.lastComponent(path)
+                let node = nodes[locate(path)] ?? Node(kind: .directory, mode: 0o040755)
                 writer.string(name.hasSuffix("/") ? "." : name)
                 writer.string("\(FileMode.symbolic(node.mode)) 1 test test \(node.data.count) Jan 1 00:00 \(name)")
-                writer.attrs(attrs(of: node))
+                writer.attrs(attrs(of: node, at: path, listed: true))
             }
         }
     }
@@ -210,12 +218,10 @@ extension FakeSFTPServer {
         }
         let reply = status(id, 0)
         if let gate = config.gateWritesFrom, offset >= gate {
-            let held = state.withLock { state in
-                guard !state.gateOpen else { return false }
-                state.gatedReplies.append(reply)
-                return true
+            if !state.withLock(\.gateOpen) {
+                gatedReplies.withLock { $0.append(reply) }
+                throw FakeError.stall
             }
-            if held { throw FakeError.stall }
         }
         return reply
     }
@@ -232,7 +238,7 @@ extension FakeSFTPServer {
                 $0.u64(limits.maxPacket); $0.u64(limits.maxRead); $0.u64(limits.maxWrite); $0.u64(limits.maxOpenHandles)
             }
         case "posix-rename@openssh.com":
-            try move(resolve(try reader.string()), to: resolve(try reader.string()), replace: true)
+            try move(locate(try reader.string()), to: locate(try reader.string()), replace: true)
             return status(id, 0)
         case "statvfs@openssh.com":
             return reply(FXP.extendedReply, id) { writer in

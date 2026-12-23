@@ -12,6 +12,10 @@ final class FakeSFTPServer: Sendable {
         var mode: UInt32
         var mtime: UInt32 = 1_700_000_000
         var target: String?
+        var uid: UInt32 = 1000
+        var gid: UInt32 = 1000
+        /// A link that looks like a folder: only READLINK tells, as on Windows.
+        var isJunction = false
     }
 
     struct Config: Sendable {
@@ -34,6 +38,23 @@ final class FakeSFTPServer: Sendable {
         var dropAfterRequests: Int?
         /// Any request naming this path fails with this status code.
         var failPaths: [String: UInt32] = [:]
+        /// Sizes STAT, LSTAT and FSTAT claim for a path, whatever is really there.
+        var claimedSizes: [String: UInt64] = [:]
+        /// READDIR leaves out the permissions, and so the type, of every entry.
+        var listsWithoutTypes = false
+        /// Every other request leaves them out too for these paths.
+        var typelessPaths: Set<String> = []
+        /// Names READDIR sends on top of what is in every directory.
+        var extraNames: [String] = []
+        /// SETSTAT refuses to change times.
+        var refusesTimes = false
+        /// RMDIR fails with this status for a path.
+        var failRmdir: [String: UInt32] = [:]
+        /// What READLINK says of a junction and of a folder.
+        var readlinkOfJunction: UInt32 = 5
+        var readlinkOfFolder: UInt32 = 4
+        /// REALPATH answers with this prefix (`/C:` on Windows).
+        var pathPrefix = ""
         /// Protocol version announced in VERSION.
         var version: UInt32 = 3
     }
@@ -51,7 +72,15 @@ final class FakeSFTPServer: Sendable {
         var nextHandle = 1
         var stats = Stats()
         var gateOpen = false
-        var gatedReplies: [[UInt8]] = []
+    }
+
+    /// The machine's state, shared by every connection to it.
+    final class Storage: Sendable {
+        private let state = Mutex(State())
+
+        func withLock<Result: Sendable>(_ body: (inout State) throws -> Result) rethrows -> Result {
+            try state.withLock { try body(&$0) }
+        }
     }
 
     enum Handle: Sendable {
@@ -61,24 +90,31 @@ final class FakeSFTPServer: Sendable {
 
     let home = "/home/test"
     let config: Config
-    let state = Mutex(State())
+    let state: Storage
     private let inFD: Int32
     private let outFD: Int32
+    /// Of this connection.
+    let gatedReplies = Mutex<[[UInt8]]>([])
+
     /// The client's end, ready for `SFTPClient.connect(stream:)`.
     let clientStream: PipeByteStream
 
-    init(config: Config = Config()) {
+    /// Another connection to the same machine when `machine` is given: both see the same files.
+    init(config: Config = Config(), machine: FakeSFTPServer? = nil) {
         self.config = config
+        state = machine?.state ?? Storage()
         var toServer: [Int32] = [0, 0], toClient: [Int32] = [0, 0]
         precondition(pipe(&toServer) == 0 && pipe(&toClient) == 0)
         inFD = toServer[0]
         outFD = toClient[1]
         _ = fcntl(outFD, F_SETNOSIGPIPE, 1)
         clientStream = PipeByteStream(readFD: toClient[0], writeFD: toServer[1])
-        state.withLock {
-            $0.nodes["/"] = Node(kind: .directory, mode: 0o040755)
-            $0.nodes["/home"] = Node(kind: .directory, mode: 0o040755)
-            $0.nodes[home] = Node(kind: .directory, mode: 0o040755)
+        if machine == nil {
+            state.withLock {
+                $0.nodes["/"] = Node(kind: .directory, mode: 0o040755)
+                $0.nodes["/home"] = Node(kind: .directory, mode: 0o040755)
+                $0.nodes[home] = Node(kind: .directory, mode: 0o040755)
+            }
         }
         let thread = Thread { [self] in serve() }
         thread.name = "fake.sftp.server"
@@ -87,8 +123,8 @@ final class FakeSFTPServer: Sendable {
 
     // MARK: test helpers
 
-    func addFile(_ path: String, _ data: [UInt8], mode: UInt32 = 0o644, mtime: UInt32 = 1_700_000_000) {
-        state.withLock { $0.nodes[path] = Node(kind: .file, data: data, mode: FileMode.regular | mode, mtime: mtime) }
+    func addFile(_ path: String, _ data: [UInt8], mode: UInt32 = 0o644, mtime: UInt32 = 1_700_000_000, uid: UInt32 = 1000) {
+        state.withLock { $0.nodes[path] = Node(kind: .file, data: data, mode: FileMode.regular | mode, mtime: mtime, uid: uid) }
     }
 
     func addDirectory(_ path: String, mode: UInt32 = 0o755) {
@@ -97,6 +133,19 @@ final class FakeSFTPServer: Sendable {
 
     func addSymlink(_ path: String, target: String) {
         state.withLock { $0.nodes[path] = Node(kind: .symlink, mode: FileMode.symlink | 0o777, target: target) }
+    }
+
+    func addJunction(_ path: String, target: String) {
+        state.withLock { $0.nodes[path] = Node(kind: .symlink, mode: FileMode.directory | 0o755, target: target, isJunction: true) }
+    }
+
+    func addPipe(_ path: String) {
+        state.withLock { $0.nodes[path] = Node(kind: .other, mode: 0o010644) }
+    }
+
+    /// Paths below `directory`, sorted.
+    func paths(in directory: String) -> [String] {
+        state.withLock { $0.nodes.keys.filter { $0.hasPrefix(directory + "/") }.sorted() }
     }
 
     func node(_ path: String) -> Node? { state.withLock { $0.nodes[path] } }
@@ -115,7 +164,7 @@ final class FakeSFTPServer: Sendable {
         var handled = 0
         loop: while true {
             var pfd = pollfd(fd: inFD, events: Int16(POLLIN), revents: 0)
-            let gated = state.withLock { !$0.gatedReplies.isEmpty }
+            let gated = gatedReplies.withLock { !$0.isEmpty }
             let timeout: Int32 = gated ? 5 : (held.isEmpty ? -1 : 30)
             if poll(&pfd, 1, timeout) == 0 {
                 held += releasedGatedReplies()
@@ -144,10 +193,10 @@ final class FakeSFTPServer: Sendable {
     }
 
     private func releasedGatedReplies() -> [[UInt8]] {
-        state.withLock { state in
-            guard state.gateOpen else { return [] }
-            defer { state.gatedReplies.removeAll() }
-            return state.gatedReplies
+        guard state.withLock(\.gateOpen) else { return [] }
+        return gatedReplies.withLock { replies in
+            defer { replies.removeAll() }
+            return replies
         }
     }
 
@@ -186,15 +235,26 @@ final class FakeSFTPServer: Sendable {
         return writer.finish()
     }
 
-    func attrs(of node: Node) -> SFTPAttributes {
-        SFTPAttributes(
-            size: UInt64(node.kind == .symlink ? (node.target?.utf8.count ?? 0) : node.data.count),
-            uid: 1000, gid: 1000, permissions: node.mode, atime: node.mtime, mtime: node.mtime
+    func attrs(of node: Node, at path: String = "", listed: Bool = false) -> SFTPAttributes {
+        let isTypeless = config.typelessPaths.contains(path) || (listed && config.listsWithoutTypes)
+        return SFTPAttributes(
+            size: config.claimedSizes[path] ?? UInt64(node.kind == .symlink ? (node.target?.utf8.count ?? 0) : node.data.count),
+            uid: node.uid, gid: node.gid, permissions: isTypeless ? nil : node.mode, atime: node.mtime, mtime: node.mtime
         )
     }
 
     func resolve(_ path: String) -> String {
         RemotePath.normalize(path.hasPrefix("/") ? path : RemotePath.join(home, path))
+    }
+
+    /// `path` with the symlinks of its directories followed, but not a final one.
+    func locate(_ path: String) -> String {
+        let nodes = state.withLock { $0.nodes }
+        var current = "/"
+        for part in resolve(path).split(separator: "/") {
+            current = RemotePath.join(followed(current, in: nodes), String(part))
+        }
+        return current
     }
 
     /// Follows symlinks (up to 8 hops).

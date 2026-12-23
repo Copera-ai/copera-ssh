@@ -69,6 +69,8 @@ Non-goals (state them in the README security section and the UI copy named below
   grants, or refuse service.
 - **Revoked devices that kept MK** can still open every grant made to the account's identity key,
   including future ones, if they obtain the ciphertext (§5.6). v1 has no MK or identity key rotation.
+- **A device that has never seen a pin** (new, or wiped) cannot tell that the server deleted one; it
+  pins on first use again (§7.6).
 - **Compromised endpoints** (malware on the Mac, a malicious build).
 - **An actively malicious server against unverified pairs** (above).
 - **Removed members** keep everything they decrypted before removal.
@@ -235,6 +237,14 @@ or the recovery key.
 | IK private, VKs, item plaintext | Memory only. Re-derived from the cached sealed values after launch |
 | Local cache (GRDB) | Sealed blobs, sealed grants and pins, ids, revs, cursors, outbox entries (sealed) — never plaintext |
 
+On Windows the same secrets are stored as follows; everything else in this section applies unchanged:
+
+| Secret | Where |
+|---|---|
+| Device private key | Non-exportable P-256 ECDH key in the TPM (CNG, Microsoft Platform Crypto Provider), current user. Software fallback without a usable TPM: raw scalar protected with DPAPI (current user) |
+| MK, OAuth access and refresh tokens | Files protected with DPAPI (current user), in the app data folder, never roamed |
+| Local cache (SQLite) | Sealed values only, as on macOS |
+
 Plaintext credentials MUST NOT be written to disk by the app. They reach the SSH session in
 memory, inside the app's own SSH client (`docs/transport.md`); that path is outside this spec.
 
@@ -272,6 +282,15 @@ request is single-shot: after a reveal, a retry starts a new request with a new 
 itself (`PUT /keys/device` ✱). Rotating the recovery key (`PUT /keys/recovery` ✱) needs MK; the old
 key stops working (the server keeps only the new wrap).
 
+When rotating, the client keeps the new rk in memory until the outcome is known. If
+`PUT /keys/recovery` ends without an answer, it MUST read `GET /keys/bundle` and compare
+`recoveryWrap` with the one it sent: equal → the change succeeded, show the new key; equal to the
+previous one → send the same wrap again; neither → another device changed it, say so and show no key.
+If that cannot be settled now, the client MUST show the new key and say: "We could not confirm the
+change. Keep both your previous recovery key and this one until this app confirms which one works." It
+MUST NOT end the action with only an error. It keeps the wrap it sent (sealed data, not rk) and
+settles the question at the next sync.
+
 ### 5.5 Devices and OAuth grants; sign-out
 
 Each device is bound to exactly one OAuth grant (one sign-in: a refresh-token family) at a time.
@@ -286,7 +305,11 @@ app kept from an earlier sign-in on this Mac when that device's old grant is dea
   clears in-memory keys and plaintext, and deletes the GRDB cache (warn first if the outbox is not
   empty). Signing in again on that Mac is a new device (pairing or recovery key).
 - Signing in as a **different `userId`** (another workspace or person) on the same Mac wipes the
-  previous member's local keys and cache first, as on sign-out.
+  previous member's local keys and cache first, as on sign-out. If that member has unsynced changes
+  (outbox or kept, E2E-vaults §9.3), the app MUST first ask "You have N unsynced changes from
+  <account>. They will be deleted if you continue."; cancelling ends the new sign-in and leaves the
+  previous member's keys, cache and changes untouched. Until the app knows which member a sign-in
+  belongs to, it MUST NOT open the cached account with it.
 
 ### 5.6 Revocation and its limit
 

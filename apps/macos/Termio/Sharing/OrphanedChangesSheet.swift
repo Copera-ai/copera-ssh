@@ -2,13 +2,15 @@ import SwiftUI
 import SyncKit
 import TermioCore
 
-/// Changes that could not be saved to a vault (access lost, or viewer): copy them to a vault
-/// this user can write to, or discard them.
+/// Local changes that are not in a vault and are not sent by themselves (docs/E2E-vaults.md §9.3):
+/// send them again, copy them to another vault, or discard them.
 struct OrphanedChangesSheet: View {
     let account: AccountModel
     let vault: VaultID
     @Environment(AppModel.self) private var model
     @State private var destination: VaultID?
+    /// Changes ticked to take the place of a newer version.
+    @State private var replacing: Set<OrphanedChange.ID> = []
 
     private var orphan: OrphanedChanges? { account.orphaned.first { $0.vault.id == vault } }
 
@@ -24,14 +26,18 @@ struct OrphanedChangesSheet: View {
     var body: some View {
         if let orphan {
             SharingModalCard(title: "Unsaved changes", width: 540, onClose: close) {
-                SharingText(explanation(orphan))
+                SharingText(HeldCopy.explanation(orphan))
                 ScrollView {
                     VStack(spacing: 6) {
-                        ForEach(orphan.items, id: \.id) { item in row(item) }
+                        ForEach(orphan.changes) { change in row(change, in: orphan) }
                     }
                 }
                 .frame(maxHeight: 280)
                 .fixedSize(horizontal: false, vertical: true)
+                if HeldCopy.hasSeveralPerItem(orphan) {
+                    Text(HeldCopy.onePerItem).font(Typo.caption).foregroundStyle(Palette.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 HStack(spacing: Metrics.fieldGap) {
                     Text("Copy to").font(Typo.bodyMedium).foregroundStyle(.white)
                     Picker("", selection: $destination) {
@@ -47,15 +53,20 @@ struct OrphanedChangesSheet: View {
                 }
                 SharingErrorText(account: account)
             } footer: {
-                Button("Discard") { requestDiscard(orphan) }.buttonStyle(AppButtonStyle(kind: .ghost))
+                Button("Discard all") { requestDiscard(orphan) }.buttonStyle(AppButtonStyle(kind: .ghost))
                 Spacer()
                 Button("Later", action: close)
                     .buttonStyle(AppButtonStyle(kind: .secondary))
                     .keyboardShortcut(.cancelAction)
                 Button("Copy") { copy(orphan) }
-                    .buttonStyle(AppButtonStyle(kind: .primary))
-                    .keyboardShortcut(.defaultAction)
-                    .disabled(destination == nil || account.busy)
+                    .buttonStyle(AppButtonStyle(kind: orphan.canSend ? .secondary : .primary))
+                    .disabled(destination == nil || orphan.items.isEmpty || account.busy)
+                if orphan.canSend {
+                    Button(HeldCopy.sendTitle(orphan)) { send(orphan) }
+                        .buttonStyle(AppButtonStyle(kind: .primary))
+                        .keyboardShortcut(.defaultAction)
+                        .disabled(account.busy || !orphan.changes.contains { !$0.hasChangedSince || replacing.contains($0.id) })
+                }
             }
             .onAppear { if destination == nil { destination = destinations.first?.id } }
         } else {
@@ -63,41 +74,59 @@ struct OrphanedChangesSheet: View {
         }
     }
 
-    private func explanation(_ orphan: OrphanedChanges) -> String {
-        let count = SharingCopy.changes(orphan.items.count)
-        return orphan.lostAccess
-            ? "You no longer have access to \(orphan.vault.name). \(count) made on this Mac never reached it."
-            : "You can only view \(orphan.vault.name), so \(count) made on this Mac were not saved there."
-    }
-
-    private func row(_ item: VaultItem) -> some View {
-        let shown = SharingCopy.describe(item)
+    private func row(_ change: OrphanedChange, in orphan: OrphanedChanges) -> some View {
+        let shown = change.item.map(SharingCopy.describe)
+            ?? (title: "Item that can't be shown", symbol: "questionmark", fill: Palette.tileNeutral)
         return HStack(spacing: 12) {
             IconTile(symbol: shown.symbol, fill: shown.fill, size: 32)
-            Text(shown.title).font(Typo.cardTitle).foregroundStyle(.white).lineLimit(1)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(shown.title).font(Typo.cardTitle).foregroundStyle(.white).lineLimit(1)
+                Text(HeldCopy.detail(change)).font(Typo.cardSubtitle).foregroundStyle(Palette.textSecondary).lineLimit(1)
+                if change.hasChangedSince, orphan.canSend {
+                    Toggle("Replace the current version", isOn: replaces(change))
+                        .toggleStyle(.checkbox)
+                        .font(Typo.caption)
+                        .foregroundStyle(Palette.warning)
+                        .help("This item was changed in the vault since. Without this, the change goes on waiting.")
+                }
+            }
             Spacer(minLength: 0)
+            IconButton(symbol: "trash", tint: Palette.dangerText, help: "Discard this change") {
+                requestDiscard(orphan, only: change, title: shown.title)
+            }
+            .disabled(account.busy)
         }
         .padding(.horizontal, 12)
-        .frame(height: 46)
+        .padding(.vertical, 8)
         .background(RoundedRectangle(cornerRadius: Radius.card, style: .continuous).fill(Palette.card))
+    }
+
+    private func replaces(_ change: OrphanedChange) -> Binding<Bool> {
+        Binding(get: { replacing.contains(change.id) }, set: { isOn in
+            if isOn { replacing.insert(change.id) } else { replacing.remove(change.id) }
+        })
+    }
+
+    private func send(_ orphan: OrphanedChanges) {
+        let chosen = replacing
+        replacing = [] // What stays in the list is asked about again.
+        Task { await account.sendOrphanedChanges(of: orphan.vault.id, replacing: chosen) }
     }
 
     private func copy(_ orphan: OrphanedChanges) {
         guard let destination else { return }
-        Task {
-            await account.copyOrphanedChanges(of: orphan.vault.id, to: destination)
-            if account.error == nil { close() }
-        }
+        Task { await account.copyOrphanedChanges(of: orphan.vault.id, to: destination, changes: Set(orphan.changes.map(\.id))) }
     }
 
-    private func requestDiscard(_ orphan: OrphanedChanges) {
+    /// One change, or all of them. The sheet closes by itself when nothing is left.
+    private func requestDiscard(_ orphan: OrphanedChanges, only change: OrphanedChange? = nil, title: String? = nil) {
+        let what = title.map { "The change to \($0)" } ?? HeldCopy.changes(orphan.changes.count)
         model.confirm = ConfirmRequest(
-            title: "Discard changes",
-            message: "\(SharingCopy.changes(orphan.items.count)) for \(orphan.vault.name) will be deleted from this Mac. This cannot be undone.",
+            title: change == nil ? "Discard changes" : "Discard change",
+            message: "\(what) for \(orphan.vault.name) will be deleted from this Mac. This cannot be undone.",
             confirmTitle: "Discard"
-        ) { [account, model] in
-            await account.discardOrphanedChanges(of: orphan.vault.id)
-            if account.error == nil { model.sharing.modal = nil }
+        ) { [account] in
+            await account.discardOrphanedChanges(of: orphan.vault.id, changes: Set((change.map { [$0] } ?? orphan.changes).map(\.id)))
         }
     }
 
