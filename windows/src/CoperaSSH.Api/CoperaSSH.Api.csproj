@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Client of Copera's /public/v1/ssh API: sign in, typed calls, events. No Windows types: builds and tests on macOS. -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../CoperaSSH.Core/CoperaSSH.Core.csproj" />
+    <ProjectReference Include="../CoperaSSH.Crypto/CoperaSSH.Crypto.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="CoperaSSH.Api.Tests" />
+    <InternalsVisibleTo Include="CoperaSSH.Smoke" />
+    <InternalsVisibleTo Include="CoperaSSH.Sync.Tests" />
+  </ItemGroup>
+
+</Project>

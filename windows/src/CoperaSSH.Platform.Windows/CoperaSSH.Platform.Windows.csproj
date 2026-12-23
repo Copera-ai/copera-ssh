@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    Where Windows keeps the secrets (docs/E2E.md §5.1): DPAPI and the TPM. It targets plain net10.0, so it compiles and its
+    portable half is tested on macOS; what needs Windows is marked with SupportedOSPlatform.
+  -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="System.Security.Cryptography.ProtectedData" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../CoperaSSH.Sync/CoperaSSH.Sync.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="CoperaSSH.Platform.Windows.Tests" />
+  </ItemGroup>
+
+</Project>

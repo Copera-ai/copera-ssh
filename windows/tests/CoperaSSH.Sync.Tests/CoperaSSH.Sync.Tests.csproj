@@ -1,0 +1,35 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <IsPackable>false</IsPackable>
+    <IsTestProject>true</IsTestProject>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" />
+    <PackageReference Include="xunit" />
+    <PackageReference Include="xunit.runner.visualstudio" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Using Include="Xunit" />
+    <Using Include="CoperaSSH.Core.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../../src/CoperaSSH.Sync/CoperaSSH.Sync.csproj" />
+    <ProjectReference Include="../tools/CoperaSSH.Smoke/CoperaSSH.Smoke.csproj" />
+  </ItemGroup>
+
+  <!-- The in-process HTTP server of Http/, and the contract it is compared with, read where it is. -->
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <AssemblyMetadata Include="DocumentsDirectory" Value="$(RepositoryRoot)docs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Compile Include="../CoperaSSH.Core.Tests/Support/UiThread.cs" Link="Support/UiThread.cs" />
+  </ItemGroup>
+
+</Project>
