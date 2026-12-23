@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Screen models and services without XAML types: builds and tests on macOS. -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../CoperaSSH.Core/CoperaSSH.Core.csproj" />
+    <ProjectReference Include="../CoperaSSH.Keys/CoperaSSH.Keys.csproj" />
+    <ProjectReference Include="../CoperaSSH.Sftp/CoperaSSH.Sftp.csproj" />
+    <ProjectReference Include="../CoperaSSH.Ssh/CoperaSSH.Ssh.csproj" />
+    <ProjectReference Include="../CoperaSSH.Sync/CoperaSSH.Sync.csproj" />
+    <ProjectReference Include="../CoperaSSH.Terminal/CoperaSSH.Terminal.csproj" />
+    <ProjectReference Include="../CoperaSSH.Updates/CoperaSSH.Updates.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="CoperaSSH.Desktop.Tests" />
+  </ItemGroup>
+
+</Project>
