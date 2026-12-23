@@ -42,8 +42,8 @@ and open it. It installs for your user only, asks for no administrator rights an
   update" or close the app. Turn automatic checks off in Settings.
 - Uninstall it in Settings › Apps. Your vaults stay on the PC.
 
-Windows versions have their own numbers and are not in the "latest release", which is always the Mac
-app.
+Both apps come out together with the same version number, and every
+[release](https://github.com/Copera-ai/copera-ssh/releases) has the files for both.
 
 On both systems the app works without an account ("Local only"); sign in when you want sync and
 sharing.

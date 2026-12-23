@@ -1,7 +1,8 @@
 # Changelog
 
-What changed for the people who use the apps. The Mac and the Windows app have their own version numbers: a section named only
-by a number is a Mac version, and the release script takes its text from here, so keep each point on one line.
+What changed for the people who use the apps. From 0.2.1 on, the Mac and the Windows app always come out together with the same
+number, also when only one of them changed. A section named only by a number is for the Mac, and the release script takes its text
+from here, so keep each point on one line.
 
 ## 0.2.1
 
@@ -54,8 +55,9 @@ This version makes sync and file transfers more reliable and more secure. We rec
 - Devices that run the Windows app appear as Windows in Settings › Account.
 - A port outside 1 to 65535 counts as not set.
 
-## Windows 0.1.1
+## Windows 0.2.1
 
+- The Windows app now has the same version number as the Mac app.
 - Closing the app no longer leaves an error in the Windows event log. Nothing was lost: everything was already saved at that point.
 
 ## Windows 0.1.0

@@ -4,7 +4,9 @@ Installer and updates are made with [Velopack](https://velopack.io) and hosted o
 `windows-feed`. The app reads it 30 seconds after launch and then every hour, downloads a new version in the background, and
 installs it when the user clicks "Restart to update" or closes the app.
 
-macOS releases are separate (`make publish`, see [design.md](design.md)). The two share the repository, so one rule matters
+**Both apps always come out together, with the same version number**, also when only one of them changed. First the Mac
+(`make publish`, see [design.md](design.md)), then Windows, whose installer is also attached to the `v<version>` release. The
+updates of the two stay apart, so one rule matters
 above all: **`windows-feed` must never be "latest"**. Sparkle reads `releases/latest/download/appcast.xml`; if "latest" were
 the Windows release, every Mac would stop updating. The release is therefore a prerelease created with `--latest=false`, and
 `publish.sh` checks before and after that "latest" is the same release and that this address gives the same bytes.
@@ -23,7 +25,8 @@ the Windows release, every Mac would stop updating. The release is therefore a p
 
 The download link never changes, so the README and the site can point to it:
 `https://github.com/Copera-ai/copera-ssh/releases/download/windows-feed/Copera-SSH-Windows-Setup.exe`.
-Setup.exe is not attached to the macOS releases: the two have their own versions, and each macOS release would need a copy.
+A copy of Setup.exe with the version in its name is attached to each `v<version>` release, so that every version has the files for
+both systems. The app never reads that copy.
 
 Keep GitHub's "immutable releases" setting off: it would freeze this release. Never reuse a version number, not even for a
 release that was withdrawn or never finished: installed apps patch from their own copy of it. Never change `bundleId` or
@@ -95,7 +98,7 @@ repository root. The top of `windows/scripts/pack.sh` lists its three keys.
 Windows only builds. Signing, packing and publishing happen on the owner's Mac, so no signing credential reaches GitHub or a
 Windows machine.
 
-1. Commit everything to `main` and push. Pick a version greater than the live one (Windows has its own numbers).
+1. Commit everything to `main` and push, then release the Mac app with the same version. Wait until it is "latest".
 2. GitHub › Actions › **Windows build** › Run workflow, on `main`, with the version. It tests, then keeps the unsigned app
    folder as the artifact `windows-build-<version>` (14 days).
 3. On the Mac, sign and pack it:
@@ -113,7 +116,16 @@ Windows machine.
    windows/scripts/publish.sh build/windows-<version> --publish   # signs with the real key: only with the owner's yes
    ```
 
-6. On a PC with the previous version, wait 30 seconds after opening the app and check that the update arrives.
+6. Attach the installer to the release of this version, next to the Mac files:
+
+   ```bash
+   v=<version>; d=build/windows-$v; s=Copera-SSH-$v-Windows-Setup.exe
+   cp $d/Copera-SSH-Windows-Setup.exe "$d/$s"
+   (cd $d && shasum -a 256 "$s" > Copera-SSH-$v-Windows-checksums.txt)
+   gh release upload v$v "$d/$s" $d/Copera-SSH-$v-Windows-checksums.txt
+   ```
+
+7. On a PC with the previous version, wait 30 seconds after opening the app and check that the update arrives.
 
 Keep `build/windows-<version>` of the last versions: a rollback needs the previous Setup.exe.
 

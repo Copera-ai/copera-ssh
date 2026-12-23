@@ -95,3 +95,6 @@ make run        # quit the running copy, open the built one
 | any         | `git status` shows no `.reference/`, `.env`, `.team-id` or build output                       |
 
 ## Lessons
+
+- **Mac and Windows always release together with the same version number**, even when one of them has no
+  change, and every `v<x.y.z>` GitHub release has the files for both. Steps: `docs/windows-release.md`.
