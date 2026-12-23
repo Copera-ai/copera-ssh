@@ -63,7 +63,7 @@ library() {
 }
 library test "-p:UpdateTestKey=$KEY"
 library release
-APP_LIBRARY=test
+APP_LIBRARY="test"
 
 python3 -u -m http.server 0 --bind 127.0.0.1 --directory "$T/www" >"$T/server.log" 2>&1 &
 SERVER=$!

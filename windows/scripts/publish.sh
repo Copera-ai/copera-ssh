@@ -250,7 +250,7 @@ main() {
   else
     # Also the state after a failed JSON upload, when the old file is already gone.
     if [[ "$first" == 0 ]]; then
-      [[ "$EXISTS" == 1 ]] && has_asset "${packages[0]}" || die "no live feed at $FEED_URL/$SIGNED. The very first release needs --first-release"
+      { [[ "$EXISTS" == 1 ]] && has_asset "${packages[0]}"; } || die "no live feed at $FEED_URL/$SIGNED. The very first release needs --first-release"
       echo "the feed file is missing but $version was being published: continuing"
     fi
     previous="$(jq --arg v "$version" '.Assets |= map(select(.Version != $v))' "$dir/$JSON" >"$WORK/older.json"; newest "$WORK/older.json")"
