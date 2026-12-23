@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- SSH connections on SSH.NET: stages, prompts, host keys, keepalive, reconnect. No Windows types: builds and tests on macOS. -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="SSH.NET" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../CoperaSSH.Core/CoperaSSH.Core.csproj" />
+    <ProjectReference Include="../CoperaSSH.Keys/CoperaSSH.Keys.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="CoperaSSH.Sftp" />
+    <InternalsVisibleTo Include="CoperaSSH.Ssh.Tests" />
+    <InternalsVisibleTo Include="CoperaSSH.Sftp.Tests" />
+  </ItemGroup>
+
+</Project>

@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- File browsing and transfers over SFTP, with the file name rules of Windows. No Windows types: builds and tests on macOS. -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../CoperaSSH.Core/CoperaSSH.Core.csproj" />
+    <ProjectReference Include="../CoperaSSH.Ssh/CoperaSSH.Ssh.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="CoperaSSH.Sftp.Tests" />
+  </ItemGroup>
+
+</Project>
