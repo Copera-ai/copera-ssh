@@ -54,6 +54,10 @@ This version makes sync and file transfers more reliable and more secure. We rec
 - Devices that run the Windows app appear as Windows in Settings › Account.
 - A port outside 1 to 65535 counts as not set.
 
+## Windows 0.1.1
+
+- Closing the app no longer leaves an error in the Windows event log. Nothing was lost: everything was already saved at that point.
+
 ## Windows 0.1.0
 
 The first version of Copera SSH for Windows 11.

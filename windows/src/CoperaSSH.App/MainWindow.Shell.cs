@@ -60,6 +60,11 @@ public sealed partial class MainWindow
         };
         Activated += (_, e) =>
         {
+            if (_mayClose)
+            {
+                return; // Closing raises this once more, and the window's properties throw by then.
+            }
+
             var isActive = e.WindowActivationState != WindowActivationState.Deactivated;
             ShowMica(isActive);
 
