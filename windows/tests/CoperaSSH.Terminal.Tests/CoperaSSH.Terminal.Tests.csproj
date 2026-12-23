@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <IsPackable>false</IsPackable>
+    <IsTestProject>true</IsTestProject>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" />
+    <PackageReference Include="xunit" />
+    <PackageReference Include="xunit.runner.visualstudio" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Using Include="Xunit" />
+    <Using Include="CoperaSSH.Ssh.Tests" />
+    <Compile Include="../CoperaSSH.Ssh.Tests/Support/UiThread.cs" LinkBase="Support" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../../src/CoperaSSH.Terminal/CoperaSSH.Terminal.csproj" />
+  </ItemGroup>
+
+</Project>

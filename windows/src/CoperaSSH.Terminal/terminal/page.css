@@ -1,0 +1,16 @@
+html,
+body {
+  height: 100%;
+  margin: 0;
+  overflow: hidden;
+}
+
+#terminal {
+  inset: 8px;
+  position: absolute;
+}
+
+/* The visual bell. */
+body.bell #terminal {
+  opacity: 0.6;
+}
