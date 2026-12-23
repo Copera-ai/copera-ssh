@@ -69,7 +69,7 @@ public sealed class LockedFileTests : IDisposable
         Assert.Equal(expected, secret!.Span);
     }
 
-    /// <summary>A PowerShell that has the file open and shares it with nobody.</summary>
+    /// <summary>A PowerShell that has the file open and shares it with nobody. No cmdlets: loading one can take a second.</summary>
     private sealed class Holder : IDisposable
     {
         private readonly Process _process;
@@ -93,7 +93,7 @@ public sealed class LockedFileTests : IDisposable
                     "-NonInteractive",
                     "-Command",
                     $"$file = [IO.File]::Open('{path}', 'Open', 'Read', 'None'); [Console]::Out.WriteLine('locked'); "
-                        + "if ([Console]::In.ReadLine()) { Start-Sleep -Milliseconds 150 }; $file.Dispose()",
+                        + "if ([Console]::In.ReadLine()) { [Threading.Thread]::Sleep(150) }; $file.Dispose()",
                 },
                 RedirectStandardInput = true,
                 RedirectStandardOutput = true,
