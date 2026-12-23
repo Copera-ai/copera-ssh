@@ -1,0 +1,87 @@
+name: Windows build
+
+# Tests and builds the Windows app (docs/windows-release.md). It publishes
+# nothing: the owner signs, packs and publishes the result from a Mac with
+# windows/scripts/pack.sh and publish.sh, so no signing secret is ever here.
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version (x.y.z), greater than the live one
+        required: true
+        type: string
+
+run-name: Windows ${{ inputs.version }}
+
+permissions:
+  contents: read
+
+env:
+  DOTNET_NOLOGO: "1"
+  DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+
+jobs:
+  scripts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Shellcheck
+        run: shellcheck -x windows/scripts/*.sh
+
+      # The scripts check feeds with the app's own code.
+      - uses: actions/setup-dotnet@v5
+        with:
+          global-json-file: windows/global.json
+
+      - name: Test publish.sh against a stand-in for GitHub
+        run: windows/scripts/test-publish.sh
+
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      VERSION: ${{ inputs.version }}
+    steps:
+      - name: Check the version
+        run: |
+          if ($env:VERSION -notmatch '^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$') { throw 'version must be x.y.z' }
+
+      # The crypto vectors must have the same bytes as on the Mac.
+      - name: Keep LF line endings
+        run: git config --global core.autocrlf false
+
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      # The analyzers change with the SDK and warnings are errors: the exact
+      # version comes from global.json.
+      - uses: actions/setup-dotnet@v5
+        with:
+          global-json-file: windows/global.json
+
+      - name: Test
+        working-directory: windows
+        run: |
+          dotnet test CoperaSSH.Portable.slnf --configuration Release
+          if ($LASTEXITCODE) { throw 'tests failed' }
+
+      - name: Build
+        working-directory: windows
+        run: ./scripts/build.ps1 -Version $env:VERSION
+
+      # Not signed: pack.sh does that on the owner's Mac.
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows-build-${{ inputs.version }}
+          path: windows/artifacts/build/${{ inputs.version }}/
+          if-no-files-found: error
+          retention-days: 14

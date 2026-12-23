@@ -1,8 +1,10 @@
 name: CI
 
-# Pull requests and branch pushes. A future deploy.yml calls this workflow
-# first (workflow_call), so a red build never deploys. The macOS app is built
-# and tested locally (make build test lint in apps/macos); no macOS job.
+# Pull requests and branch pushes. deploy.yml calls this workflow first
+# (workflow_call), so a red build never deploys. The macOS app is built and
+# tested locally (make build test lint in apps/macos); no macOS job. The
+# Windows job runs only when something its tests read has changed, and never
+# for a deploy: the server has no Windows code.
 on:
   pull_request:
   push:
@@ -19,6 +21,40 @@ env:
   TURBO_TELEMETRY_DISABLED: "1"
 
 jobs:
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      windows: ${{ steps.diff.outputs.windows }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      # The Windows tests read docs/vectors and the two API documents, and the
+      # build reads brand/. When the previous commit is unknown (a new branch,
+      # a rewritten one), the job runs.
+      - name: Look for changes that concern Windows
+        id: diff
+        env:
+          EVENT: ${{ github.event_name }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          case "$EVENT" in
+            pull_request) base="HEAD^1" ;;
+            push) base="$BEFORE" ;;
+            *) base="" ;;
+          esac
+          windows=true
+          if [ -z "$base" ]; then
+            windows=false
+          elif git cat-file -e "$base^{commit}" 2>/dev/null; then
+            git diff --quiet "$base" HEAD -- windows docs/vectors docs/api.md docs/api-sharing.md \
+              brand .github/workflows/ci.yml && windows=false
+          fi
+          echo "windows=$windows" | tee -a "$GITHUB_OUTPUT"
+
   node:
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -47,3 +83,38 @@ jobs:
 
       - name: Build
         run: pnpm build
+
+  # Everything but the WinUI window (CoperaSSH.App), which windows-build.yml
+  # builds for a release. On Windows, because the DPAPI tests run only there.
+  windows:
+    needs: changes
+    if: needs.changes.outputs.windows == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      DOTNET_NOLOGO: "1"
+      DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+    defaults:
+      run:
+        working-directory: windows
+    steps:
+      # The crypto vectors must have the same bytes as on the Mac.
+      - name: Keep LF line endings
+        working-directory: .
+        run: git config --global core.autocrlf false
+
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      # The analyzers change with the SDK and warnings are errors: the exact
+      # version comes from global.json.
+      - uses: actions/setup-dotnet@v5
+        with:
+          global-json-file: windows/global.json
+
+      - name: Build
+        run: dotnet build CoperaSSH.Portable.slnf --configuration Release
+
+      - name: Test
+        run: dotnet test CoperaSSH.Portable.slnf --configuration Release --no-build

@@ -1,0 +1,38 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Automatic updates through Velopack. No XAML and no Windows API: testable on macOS. -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <RootNamespace>CoperaSSH.Updates</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="BouncyCastle.Cryptography" />
+    <PackageReference Include="Velopack" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../CoperaSSH.Core/CoperaSSH.Core.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="CoperaSSH.FeedTool" />
+    <InternalsVisibleTo Include="CoperaSSH.Updates.Tests" />
+  </ItemGroup>
+
+  <!-- Rehearsals only: the app then trusts this public key instead of the real one (docs/windows-release.md). -->
+  <PropertyGroup Condition="'$(UpdateTestKey)' != ''">
+    <DefineConstants>$(DefineConstants);UPDATE_TEST_KEY</DefineConstants>
+  </PropertyGroup>
+  <Target Name="WriteUpdateTestKey" BeforeTargets="CoreCompile" Condition="'$(UpdateTestKey)' != ''">
+    <PropertyGroup>
+      <UpdateTestKeyFile>$(IntermediateOutputPath)UpdateKey.Test.g.cs</UpdateTestKeyFile>
+    </PropertyGroup>
+    <WriteLinesToFile File="$(UpdateTestKeyFile)" Overwrite="true" WriteOnlyWhenDifferent="true"
+      Lines="namespace CoperaSSH.Updates%3B internal static partial class UpdateKey { public const string Test = &quot;$(UpdateTestKey)&quot;%3B }" />
+    <ItemGroup>
+      <Compile Include="$(UpdateTestKeyFile)" />
+    </ItemGroup>
+  </Target>
+
+</Project>

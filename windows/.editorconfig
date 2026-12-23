@@ -1,0 +1,40 @@
+root = true
+
+[*]
+charset = utf-8
+end_of_line = lf
+insert_final_newline = true
+trim_trailing_whitespace = true
+indent_style = space
+indent_size = 4
+
+[*.{xaml,csproj,props,slnx,slnf,json,manifest}]
+indent_size = 2
+
+[*.cs]
+file_scoped_namespaces = true:warning
+csharp_style_namespace_declarations = file_scoped:warning
+dotnet_sort_system_directives_first = true
+csharp_using_directive_placement = outside_namespace:warning
+csharp_style_var_for_built_in_types = true:suggestion
+csharp_style_var_when_type_is_apparent = true:suggestion
+csharp_prefer_braces = true:warning
+csharp_new_line_before_open_brace = all
+dotnet_style_qualification_for_field = false:warning
+dotnet_style_qualification_for_method = false:warning
+dotnet_style_qualification_for_property = false:warning
+# Instance fields are _camelCase and static or const fields PascalCase, by convention (a naming rule cannot tell them apart here).
+
+# A desktop app, not a library: these rules are about API surface and globalization that don't apply.
+# CA1303: English text lives next to the logic that chooses it, as in the Swift package.
+dotnet_diagnostic.CA1303.severity = none
+# CA1848: LoggerMessage delegates are for hot paths of ILogger; the app has its own tiny logger.
+dotnet_diagnostic.CA1848.severity = none
+# CA2007: ConfigureAwait is for libraries; UI code needs the captured context.
+dotnet_diagnostic.CA2007.severity = none
+
+[tests/**.cs]
+# CA1707: test names read as sentences with underscores (Given_When_Then).
+dotnet_diagnostic.CA1707.severity = none
+# CA1861: constant arrays in test data are fine.
+dotnet_diagnostic.CA1861.severity = none
