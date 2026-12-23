@@ -1,0 +1,41 @@
+<Solution>
+  <Configurations>
+    <Platform Name="Any CPU" />
+    <Platform Name="x64" />
+  </Configurations>
+  <Folder Name="/src/">
+    <Project Path="src/CoperaSSH.Api/CoperaSSH.Api.csproj" />
+    <Project Path="src/CoperaSSH.App/CoperaSSH.App.csproj">
+      <Platform Project="x64" />
+    </Project>
+    <Project Path="src/CoperaSSH.Core/CoperaSSH.Core.csproj" />
+    <Project Path="src/CoperaSSH.Crypto/CoperaSSH.Crypto.csproj" />
+    <Project Path="src/CoperaSSH.Desktop/CoperaSSH.Desktop.csproj" />
+    <Project Path="src/CoperaSSH.Keys/CoperaSSH.Keys.csproj" />
+    <Project Path="src/CoperaSSH.Platform.Windows/CoperaSSH.Platform.Windows.csproj" />
+    <Project Path="src/CoperaSSH.Sftp/CoperaSSH.Sftp.csproj" />
+    <Project Path="src/CoperaSSH.Ssh/CoperaSSH.Ssh.csproj" />
+    <Project Path="src/CoperaSSH.Sync/CoperaSSH.Sync.csproj" />
+    <Project Path="src/CoperaSSH.Terminal/CoperaSSH.Terminal.csproj" />
+    <Project Path="src/CoperaSSH.Updates/CoperaSSH.Updates.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/CoperaSSH.Api.Tests/CoperaSSH.Api.Tests.csproj" />
+    <Project Path="tests/CoperaSSH.Core.Tests/CoperaSSH.Core.Tests.csproj" />
+    <Project Path="tests/CoperaSSH.Crypto.Tests/CoperaSSH.Crypto.Tests.csproj" />
+    <Project Path="tests/CoperaSSH.Desktop.Tests/CoperaSSH.Desktop.Tests.csproj" />
+    <Project Path="tests/CoperaSSH.Keys.Tests/CoperaSSH.Keys.Tests.csproj" />
+    <Project Path="tests/CoperaSSH.Platform.Windows.Tests/CoperaSSH.Platform.Windows.Tests.csproj" />
+    <Project Path="tests/CoperaSSH.Sftp.Tests/CoperaSSH.Sftp.Tests.csproj" />
+    <Project Path="tests/CoperaSSH.Ssh.Tests/CoperaSSH.Ssh.Tests.csproj" />
+    <Project Path="tests/CoperaSSH.Sync.Tests/CoperaSSH.Sync.Tests.csproj" />
+    <Project Path="tests/CoperaSSH.Terminal.Tests/CoperaSSH.Terminal.Tests.csproj" />
+    <Project Path="tests/CoperaSSH.Updates.Tests/CoperaSSH.Updates.Tests.csproj" />
+  </Folder>
+  <Folder Name="/tools/">
+    <Project Path="tools/CoperaSSH.FeedTool/CoperaSSH.FeedTool.csproj" />
+  </Folder>
+  <Folder Name="/tests/tools/">
+    <Project Path="tests/tools/CoperaSSH.Smoke/CoperaSSH.Smoke.csproj" />
+  </Folder>
+</Solution>

@@ -1,0 +1,27 @@
+<Project>
+
+  <!-- Shared settings of every project under windows/. -->
+  <PropertyGroup>
+    <RepositoryRoot>$([MSBuild]::NormalizeDirectory('$(MSBuildThisFileDirectory)', '..'))</RepositoryRoot>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <LangVersion>latest</LangVersion>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <AnalysisLevel>latest</AnalysisLevel>
+    <AnalysisMode>Recommended</AnalysisMode>
+    <EnableNETAnalyzers>true</EnableNETAnalyzers>
+    <EnforceCodeStyleInBuild>true</EnforceCodeStyleInBuild>
+    <InvariantGlobalization>false</InvariantGlobalization>
+    <Version>0.0.0</Version>
+  </PropertyGroup>
+
+  <!-- brand/brand.json is the only place the display name is written. File properties take it from there at build time;
+       code reads the same file, embedded in CoperaSSH.Core, through AppBrand. -->
+  <PropertyGroup>
+    <BrandFile>$(RepositoryRoot)brand/brand.json</BrandFile>
+    <BrandJson>$([System.IO.File]::ReadAllText('$(BrandFile)'))</BrandJson>
+    <BrandName>$([System.Text.RegularExpressions.Regex]::Match($(BrandJson), '"name"\s*:\s*"([^"]+)"').Groups[1].Value)</BrandName>
+    <Product>$(BrandName)</Product>
+  </PropertyGroup>
+
+</Project>

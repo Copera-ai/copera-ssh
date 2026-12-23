@@ -27,6 +27,13 @@ xcuserdata/
 .swiftpm/
 .build/
 
+# Windows app
+windows/**/bin/
+windows/**/obj/
+windows/artifacts/
+# Signing account of the Windows release (windows/scripts/pack.sh)
+.azure-signing
+
 # Sparkle public key (filled by the owner; see docs/design.md › Updates) and notary profile name
 apps/macos/.sparkle-public-key
 apps/macos/.notary-profile

@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- End-to-end encryption of docs/E2E.md and docs/E2E-vaults.md. Platform crypto only: no package references. No Windows types: builds and tests on macOS. -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="CoperaSSH.Crypto.Tests" />
+    <InternalsVisibleTo Include="CoperaSSH.Sync.Tests" />
+  </ItemGroup>
+
+</Project>

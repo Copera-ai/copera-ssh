@@ -1,0 +1,25 @@
+<Project>
+
+  <!-- Central package management: every version is exact, here and only here. -->
+  <PropertyGroup>
+    <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- Ed25519, Argon2 and HMAC-SHA224, which .NET 10 does not have. Only CoperaSSH.Keys uses it; SSH.NET depends on it too. -->
+    <PackageVersion Include="BouncyCastle.Cryptography" Version="2.7.0" />
+    <!-- The sealed cache of CoperaSSH.Sync. -->
+    <PackageVersion Include="Microsoft.Data.Sqlite" Version="10.0.16" />
+    <PackageVersion Include="Microsoft.NET.Test.Sdk" Version="17.14.1" />
+    <!-- WinUI 3. Only CoperaSSH.App uses it. -->
+    <PackageVersion Include="Microsoft.WindowsAppSDK" Version="2.7.2" />
+    <!-- DPAPI, for the secrets of CoperaSSH.Platform.Windows. -->
+    <PackageVersion Include="System.Security.Cryptography.ProtectedData" Version="10.0.16" />
+    <!-- Installer and updates. The vpk tool that packs the release must have this same version (scripts/pack.sh checks). -->
+    <PackageVersion Include="Velopack" Version="1.2.161" />
+    <PackageVersion Include="SSH.NET" Version="2026.0.1" />
+    <PackageVersion Include="xunit" Version="2.9.3" />
+    <PackageVersion Include="xunit.runner.visualstudio" Version="3.1.4" />
+  </ItemGroup>
+
+</Project>

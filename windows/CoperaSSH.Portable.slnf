@@ -1,0 +1,31 @@
+{
+  "solution": {
+    "path": "CoperaSSH.slnx",
+    "projects": [
+      "src/CoperaSSH.Api/CoperaSSH.Api.csproj",
+      "src/CoperaSSH.Core/CoperaSSH.Core.csproj",
+      "src/CoperaSSH.Crypto/CoperaSSH.Crypto.csproj",
+      "src/CoperaSSH.Desktop/CoperaSSH.Desktop.csproj",
+      "src/CoperaSSH.Keys/CoperaSSH.Keys.csproj",
+      "src/CoperaSSH.Platform.Windows/CoperaSSH.Platform.Windows.csproj",
+      "src/CoperaSSH.Sftp/CoperaSSH.Sftp.csproj",
+      "src/CoperaSSH.Ssh/CoperaSSH.Ssh.csproj",
+      "src/CoperaSSH.Sync/CoperaSSH.Sync.csproj",
+      "src/CoperaSSH.Terminal/CoperaSSH.Terminal.csproj",
+      "src/CoperaSSH.Updates/CoperaSSH.Updates.csproj",
+      "tests/CoperaSSH.Api.Tests/CoperaSSH.Api.Tests.csproj",
+      "tests/CoperaSSH.Core.Tests/CoperaSSH.Core.Tests.csproj",
+      "tests/CoperaSSH.Crypto.Tests/CoperaSSH.Crypto.Tests.csproj",
+      "tests/CoperaSSH.Desktop.Tests/CoperaSSH.Desktop.Tests.csproj",
+      "tests/CoperaSSH.Keys.Tests/CoperaSSH.Keys.Tests.csproj",
+      "tests/CoperaSSH.Platform.Windows.Tests/CoperaSSH.Platform.Windows.Tests.csproj",
+      "tests/CoperaSSH.Sftp.Tests/CoperaSSH.Sftp.Tests.csproj",
+      "tests/CoperaSSH.Ssh.Tests/CoperaSSH.Ssh.Tests.csproj",
+      "tests/CoperaSSH.Sync.Tests/CoperaSSH.Sync.Tests.csproj",
+      "tests/CoperaSSH.Terminal.Tests/CoperaSSH.Terminal.Tests.csproj",
+      "tests/CoperaSSH.Updates.Tests/CoperaSSH.Updates.Tests.csproj",
+      "tests/tools/CoperaSSH.Smoke/CoperaSSH.Smoke.csproj",
+      "tools/CoperaSSH.FeedTool/CoperaSSH.FeedTool.csproj"
+    ]
+  }
+}
