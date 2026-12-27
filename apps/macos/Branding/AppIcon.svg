@@ -11,13 +11,13 @@
 <circle cx="178" cy="216" r="28"/><circle cx="213" cy="194" r="40"/><circle cx="250" cy="218" r="26"/>
 <rect x="178" y="206" width="72" height="38"/>
 </g>
-<g fill="none" stroke="#0E1426" stroke-width="11" stroke-linecap="round" stroke-linejoin="round"><path d="M190 196 L207 211 L190 226"/><path d="M216 227 H238"/></g>
+<g fill="none" stroke="#8A4500" stroke-width="11" stroke-linecap="round" stroke-linejoin="round"><path d="M190 196 L207 211 L190 226"/><path d="M216 227 H238"/></g>
 </g>
 </g>
 </g>
 <defs>
 <linearGradient id="cgrad" x1="208" y1="47" x2="208" y2="369" gradientUnits="userSpaceOnUse"><stop stop-color="#FFFFFF"/><stop offset="1" stop-color="#E6ECFF"/></linearGradient>
-<linearGradient id="bg" x1="208" y1="0" x2="208" y2="416" gradientUnits="userSpaceOnUse"><stop stop-color="#1B2440"/><stop offset="1" stop-color="#070B16"/></linearGradient>
+<linearGradient id="bg" x1="208" y1="0" x2="208" y2="416" gradientUnits="userSpaceOnUse"><stop stop-color="#F7A928"/><stop offset="1" stop-color="#B35A00"/></linearGradient>
 <filter id="shadow" x="-20" y="0" width="460" height="460" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB"><feDropShadow dx="0" dy="14" stdDeviation="22" flood-color="#000" flood-opacity="0.25"/></filter>
 </defs>
 </svg>
